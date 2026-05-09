@@ -1,0 +1,480 @@
+// CS2ServerGUI Web Frontend
+(function() {
+'use strict';
+
+let ws = null;
+let eventPaused = false;
+let selectedEntityIndex = null;
+let selectedEventData = null;
+let eventFilter = 'all';
+let entityFilterText = '';
+let refreshTimer = null;
+
+// --- Init ---
+function init() {
+  setupMenuBar();
+  setupPanels();
+  setupActions();
+  fetchAll();
+  connectWebSocket();
+  refreshTimer = setInterval(fetchAll, 2000);
+  showWelcomeIfNeeded();
+}
+
+// --- Menu Bar ---
+function setupMenuBar() {
+  document.querySelectorAll('.dropdown-item input[data-panel]').forEach(cb => {
+    cb.addEventListener('change', () => {
+      const panelId = 'panel-' + cb.dataset.panel;
+      const panel = document.getElementById(panelId);
+      if (panel) panel.style.display = cb.checked ? '' : 'none';
+    });
+  });
+}
+
+// --- Panel Toggle ---
+function setupPanels() {
+  // Entity filter
+  const filter = document.getElementById('entity-filter');
+  if (filter) {
+    filter.addEventListener('input', () => {
+      entityFilterText = filter.value.toLowerCase();
+      renderEntityList();
+    });
+  }
+
+  // Dumper tabs
+  document.querySelectorAll('#panel-dumper .tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('#panel-dumper .tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('#panel-dumper .tab-content').forEach(c => c.classList.remove('active'));
+      tab.classList.add('active');
+      const target = document.getElementById(tab.dataset.tab);
+      if (target) target.classList.add('active');
+    });
+  });
+
+  // Event tabs
+  document.querySelectorAll('#panel-event-logger .tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('#panel-event-logger .tab').forEach(t => t.classList.remove('active'));
+      tab.classList.add('active');
+      eventFilter = tab.dataset.etab === 'events-all' ? 'all' : 
+                    tab.dataset.etab === 'events-incoming' ? 'incoming' : 'outgoing';
+      renderEventLog();
+    });
+  });
+
+  // Event pause/clear
+  document.getElementById('event-pause-btn')?.addEventListener('click', toggleEventPause);
+  document.getElementById('event-clear-btn')?.addEventListener('click', clearEvents);
+}
+
+function setupActions() {
+  document.getElementById('action-unlock-commands')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    try {
+      const resp = await fetch('/api/unlock/commands', { method: 'POST' });
+      const data = await resp.json();
+      alert(data.message || 'Done');
+    } catch (err) {
+      alert('Error: ' + err.message);
+    }
+  });
+
+  document.getElementById('action-unlock-convars')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    try {
+      const resp = await fetch('/api/unlock/convars', { method: 'POST' });
+      const data = await resp.json();
+      alert(data.message || 'Done');
+    } catch (err) {
+      alert('Error: ' + err.message);
+    }
+  });
+
+  // Dumper export buttons
+  document.getElementById('dump-entity-classes-clipboard')?.addEventListener('click', () => {
+    let text = '| Class Name | Designer Name |\n| --- | --- |\n';
+    document.querySelectorAll('#dumper-entity-table tbody tr').forEach(row => {
+      const cells = row.querySelectorAll('td');
+      text += `| ${cells[0]?.textContent || ''} | ${cells[1]?.textContent || ''} |\n`;
+    });
+    navigator.clipboard.writeText(text).then(() => alert('Copied!'));
+  });
+
+  document.getElementById('dump-convars-json')?.addEventListener('click', () => {
+    const rows = document.querySelectorAll('#dumper-convars-table tbody tr');
+    const data = Array.from(rows).map(row => {
+      const cells = row.querySelectorAll('td');
+      return { Name: cells[0]?.textContent, Type: cells[1]?.textContent, Default: cells[2]?.textContent, Flags: cells[3]?.textContent, Description: cells[4]?.textContent };
+    });
+    downloadJSON('convars.json', data);
+  });
+
+  document.getElementById('dump-commands-json')?.addEventListener('click', () => {
+    const rows = document.querySelectorAll('#dumper-commands-table tbody tr');
+    const data = Array.from(rows).map(row => {
+      const cells = row.querySelectorAll('td');
+      return { Name: cells[0]?.textContent, Flags: cells[1]?.textContent, Description: cells[2]?.textContent };
+    });
+    downloadJSON('commands.json', data);
+  });
+}
+
+// --- WebSocket ---
+function connectWebSocket() {
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = protocol + '//' + location.host + '/ws/events';
+  ws = new WebSocket(url);
+
+  ws.onopen = () => {
+    setWSStatus(true);
+  };
+
+  ws.onmessage = (evt) => {
+    try {
+      const data = JSON.parse(evt.data);
+      addEventToLog(data);
+    } catch(e) {}
+  };
+
+  ws.onclose = () => {
+    setWSStatus(false);
+    setTimeout(connectWebSocket, 3000);
+  };
+
+  ws.onerror = () => {
+    setWSStatus(false);
+  };
+}
+
+function setWSStatus(connected) {
+  const el = document.getElementById('ws-status');
+  if (el) {
+    el.textContent = connected ? 'WS: Connected' : 'WS: Disconnected';
+    el.className = connected ? 'connected' : 'disconnected';
+  }
+}
+
+// --- Data Fetching ---
+async function fetchAll() {
+  await Promise.all([
+    fetchEntities(),
+    fetchPlayers(),
+    fetchEntityClasses(),
+    fetchConVars(),
+    fetchCommands(),
+    fetchStringTables(),
+    fetchEvents()
+  ]);
+}
+
+async function fetchEntities() {
+  try {
+    const resp = await fetch('/api/entities');
+    window._entities = await resp.json();
+    renderEntityList();
+  } catch(e) { console.error('fetch entities:', e); }
+}
+
+async function fetchPlayers() {
+  try {
+    const resp = await fetch('/api/players');
+    const players = await resp.json();
+    renderPlayerList(players);
+  } catch(e) {}
+}
+
+async function fetchEntityClasses() {
+  try {
+    const resp = await fetch('/api/entityclasses');
+    const classes = await resp.json();
+    renderEntityClasses(classes);
+  } catch(e) {}
+}
+
+async function fetchConVars() {
+  try {
+    const resp = await fetch('/api/convars');
+    const convars = await resp.json();
+    renderConVars(convars);
+  } catch(e) {}
+}
+
+async function fetchCommands() {
+  try {
+    const resp = await fetch('/api/commands');
+    const commands = await resp.json();
+    renderCommands(commands);
+  } catch(e) {}
+}
+
+async function fetchStringTables() {
+  try {
+    const resp = await fetch('/api/stringtables');
+    const tables = await resp.json();
+    renderStringTableList(tables);
+  } catch(e) {}
+}
+
+async function fetchEvents() {
+  try {
+    const resp = await fetch('/api/events');
+    const events = await resp.json();
+    window._events = events;
+    renderEventLog();
+  } catch(e) {}
+}
+
+// --- Render Functions ---
+function renderEntityList() {
+  const entities = window._entities || [];
+  const tbody = document.querySelector('#entity-table tbody');
+  if (!tbody) return;
+
+  let html = '';
+  let idx = 0;
+  for (const ent of entities) {
+    if (entityFilterText && !ent.className.toLowerCase().includes(entityFilterText)) continue;
+    const sel = ent.index === selectedEntityIndex ? ' selected' : '';
+    html += `<tr class="${sel}" data-index="${ent.index}">
+      <td>${++idx}</td>
+      <td>${ent.index}</td>
+      <td>${esc(ent.className)}</td>
+    </tr>`;
+  }
+  tbody.innerHTML = html;
+
+  // Click handler
+  tbody.querySelectorAll('tr').forEach(row => {
+    row.addEventListener('click', async () => {
+      selectedEntityIndex = parseInt(row.dataset.index);
+      renderEntityList(); // Update selection
+
+      try {
+        const resp = await fetch('/api/entities/' + selectedEntityIndex);
+        const fields = await resp.json();
+        renderEntityFields(fields);
+      } catch(e) {}
+    });
+  });
+}
+
+function renderEntityFields(fields) {
+  const tbody = document.querySelector('#entity-fields-table tbody');
+  if (!tbody) return;
+
+  let html = '';
+  for (const f of fields || []) {
+    html += `<tr>
+      <td>${esc(f.name)}</td>
+      <td>${esc(f.type)}</td>
+      <td class="field-value">${esc(f.value)}</td>
+    </tr>`;
+  }
+  tbody.innerHTML = html;
+}
+
+function renderPlayerList(players) {
+  const tbody = document.querySelector('#player-table tbody');
+  if (!tbody) return;
+
+  let html = '';
+  for (const p of players || []) {
+    html += `<tr>
+      <td>${p.slot}</td>
+      <td>${p.userId}</td>
+      <td>${esc(p.name)}</td>
+      <td>${p.steamId64}</td>
+      <td>${esc(p.state)}</td>
+    </tr>`;
+  }
+  tbody.innerHTML = html;
+
+  tbody.querySelectorAll('tr').forEach(row => {
+    row.addEventListener('click', () => {
+      const idx = parseInt(row.cells[1].textContent);
+      if (idx >= 0) {
+        document.querySelector('[data-panel="entity-browser"]').checked = true;
+        document.getElementById('panel-entity-browser').style.display = '';
+      }
+    });
+  });
+}
+
+function renderStringTableList(tables) {
+  const tbody = document.querySelector('#st-list-table tbody');
+  if (!tbody) return;
+
+  let html = '';
+  for (const t of tables || []) {
+    html += `<tr data-name="${esc(t.name)}">
+      <td>${t.id}</td>
+      <td>${esc(t.name)}</td>
+      <td>${t.numStrings}</td>
+    </tr>`;
+  }
+  tbody.innerHTML = html;
+
+  tbody.querySelectorAll('tr').forEach(row => {
+    row.addEventListener('click', async () => {
+      const name = row.dataset.name;
+      try {
+        const resp = await fetch('/api/stringtables/' + encodeURIComponent(name));
+        const strings = await resp.json();
+        renderStringTableStrings(strings);
+      } catch(e) {}
+    });
+  });
+}
+
+function renderStringTableStrings(strings) {
+  const tbody = document.querySelector('#st-strings-table tbody');
+  if (!tbody) return;
+
+  let html = '';
+  for (const s of strings || []) {
+    html += `<tr><td>${s.index}</td><td>${esc(s.value)}</td></tr>`;
+  }
+  tbody.innerHTML = html;
+}
+
+function renderEntityClasses(classes) {
+  const tbody = document.querySelector('#dumper-entity-table tbody');
+  if (!tbody) return;
+
+  let html = '';
+  for (const c of classes || []) {
+    html += `<tr><td>${esc(c.className)}</td><td>${esc(c.designerName)}</td></tr>`;
+  }
+  tbody.innerHTML = html;
+}
+
+function renderConVars(convars) {
+  const tbody = document.querySelector('#dumper-convars-table tbody');
+  if (!tbody) return;
+
+  let html = '';
+  for (const c of convars || []) {
+    html += `<tr><td>${esc(c.name)}</td><td>${esc(c.type)}</td><td>${esc(c.defaultValue)}</td><td>${esc(c.flags)}</td><td>${esc(c.description)}</td></tr>`;
+  }
+  tbody.innerHTML = html;
+}
+
+function renderCommands(commands) {
+  const tbody = document.querySelector('#dumper-commands-table tbody');
+  if (!tbody) return;
+
+  let html = '';
+  for (const c of commands || []) {
+    html += `<tr><td>${esc(c.name)}</td><td>${esc(c.flags)}</td><td>${esc(c.description)}</td></tr>`;
+  }
+  tbody.innerHTML = html;
+}
+
+function renderEventLog() {
+  const events = window._events || [];
+  const tbody = document.querySelector('#event-log-table tbody');
+  if (!tbody) return;
+
+  let filtered = events;
+  if (eventFilter === 'incoming') filtered = events.filter(e => e.direction === 'incoming');
+  else if (eventFilter === 'outgoing') filtered = events.filter(e => e.direction === 'outgoing');
+
+  let html = '';
+  for (const e of filtered) {
+    const dirClass = e.direction === 'incoming' ? 'dir-in' : 'dir-out';
+    html += `<tr data-id="${e.id}">
+      <td>${esc(e.timestamp)}</td>
+      <td class="${dirClass}">${e.direction === 'incoming' ? 'IN' : 'OUT'}</td>
+      <td>${esc(e.name)}</td>
+      <td>${esc(e.senderName)}</td>
+      <td>${e.size || 0}</td>
+    </tr>`;
+  }
+  tbody.innerHTML = html;
+
+  document.getElementById('event-count').textContent = 'Events: ' + filtered.length;
+
+  tbody.querySelectorAll('tr').forEach(row => {
+    row.addEventListener('click', () => {
+      const id = parseInt(row.dataset.id);
+      const evt = events.find(e => e.id === id);
+      if (evt) {
+        document.getElementById('event-detail').textContent = evt.data || '(empty)';
+      }
+    });
+  });
+}
+
+function addEventToLog(evt) {
+  if (eventPaused) return;
+  if (!window._events) window._events = [];
+  window._events.unshift(evt);
+  if (window._events.length > 5000) window._events.length = 5000;
+  renderEventLog();
+}
+
+// --- Event Controls ---
+function toggleEventPause() {
+  eventPaused = !eventPaused;
+  const btn = document.getElementById('event-pause-btn');
+  if (btn) btn.textContent = eventPaused ? 'Resume' : 'Pause';
+
+  const url = eventPaused ? '/api/events/pause' : '/api/events/resume';
+  fetch(url).catch(() => {});
+}
+
+function clearEvents() {
+  window._events = [];
+  renderEventLog();
+  document.getElementById('event-detail').textContent = 'Select an event to view details...';
+  fetch('/api/events/clear').catch(() => {});
+}
+
+// --- Welcome Modal ---
+function showWelcomeIfNeeded() {
+  const seen = getCookie('cs2gui_welcome_seen');
+  if (!seen) {
+    document.getElementById('welcome-modal').style.display = 'flex';
+    document.getElementById('welcome-understand').addEventListener('click', () => {
+      document.getElementById('welcome-modal').style.display = 'none';
+      setCookie('cs2gui_welcome_seen', '1', 365);
+    });
+  }
+}
+
+// --- Helpers ---
+function esc(s) {
+  if (s === null || s === undefined) return '';
+  const div = document.createElement('div');
+  div.textContent = String(s);
+  return div.innerHTML;
+}
+
+function downloadJSON(filename, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function setCookie(name, value, days) {
+  const d = new Date();
+  d.setTime(d.getTime() + days * 86400000);
+  document.cookie = name + '=' + value + ';expires=' + d.toUTCString() + ';path=/';
+}
+
+function getCookie(name) {
+  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
+  return match ? match[2] : null;
+}
+
+// --- Start ---
+document.addEventListener('DOMContentLoaded', init);
+
+})();

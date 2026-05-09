@@ -1,0 +1,17 @@
+# Build output
+build/
+obj/
+bin/
+
+# IDE
+.vs/
+*.suo
+*.user
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Misc
+Copied
+*.zip

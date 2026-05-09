@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CS2ServerGUI</title>
+<link rel="stylesheet" href="css/dark.css">
+</head>
+<body>
+<div id="app">
+  <div id="menubar">
+    <div class="menu-item">
+      <span>Tools</span>
+      <div class="dropdown">
+        <label class="dropdown-item"><input type="checkbox" data-panel="entity-browser" checked> Entity Browser</label>
+        <label class="dropdown-item"><input type="checkbox" data-panel="player-list" checked> Player List</label>
+        <label class="dropdown-item"><input type="checkbox" data-panel="string-tables"> String Tables</label>
+        <label class="dropdown-item"><input type="checkbox" data-panel="dumper"> Dumper</label>
+        <label class="dropdown-item"><input type="checkbox" data-panel="event-logger" checked> Event Logger</label>
+      </div>
+    </div>
+    <div class="menu-item">
+      <span>Actions</span>
+      <div class="dropdown">
+        <a class="dropdown-item" href="#" id="action-unlock-commands">Unlock all commands</a>
+        <a class="dropdown-item" href="#" id="action-unlock-convars">Unlock all convars</a>
+      </div>
+    </div>
+    <div class="status-bar">
+      <span id="status-text">Ready</span>
+      <span class="sep">|</span>
+      <span id="ws-status" class="disconnected">WS: --</span>
+    </div>
+  </div>
+
+  <div id="panel-entity-browser" class="panel">
+    <div class="panel-header">Entity Browser</div>
+    <div class="panel-body">
+      <div class="split-h">
+        <div class="split-left">
+          <input type="text" id="entity-filter" placeholder="Filter entities..." class="search-input">
+          <div class="table-wrap" id="entity-list-wrap">
+            <table id="entity-table">
+              <thead><tr><th>#</th><th>Index</th><th>Class Name</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="split-right">
+          <div class="table-wrap" id="entity-fields-wrap">
+            <table id="entity-fields-table">
+              <thead><tr><th>Name</th><th>Type</th><th>Value</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="panel-player-list" class="panel">
+    <div class="panel-header">Player List</div>
+    <div class="panel-body">
+      <div class="table-wrap">
+        <table id="player-table">
+          <thead><tr><th>Slot</th><th>UserID</th><th>Name</th><th>SteamID64</th><th>State</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="panel-string-tables" class="panel" style="display:none">
+    <div class="panel-header">String Tables</div>
+    <div class="panel-body">
+      <div class="split-h">
+        <div class="split-left">
+          <div class="table-wrap" id="st-list-wrap">
+            <table id="st-list-table">
+              <thead><tr><th>ID</th><th>Name</th><th>Count</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="split-right">
+          <div class="table-wrap" id="st-strings-wrap">
+            <table id="st-strings-table">
+              <thead><tr><th>#</th><th>Value</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="panel-dumper" class="panel" style="display:none">
+    <div class="panel-header">Dumper</div>
+    <div class="panel-body">
+      <div class="tabs">
+        <button class="tab active" data-tab="dumper-entity-classes">Entity Classes</button>
+        <button class="tab" data-tab="dumper-convars">ConVars</button>
+        <button class="tab" data-tab="dumper-commands">Commands</button>
+      </div>
+      <div id="dumper-entity-classes" class="tab-content active">
+        <div class="toolbar">
+          <button id="dump-entity-classes-clipboard">Copy to Clipboard</button>
+        </div>
+        <div class="table-wrap">
+          <table id="dumper-entity-table">
+            <thead><tr><th>Class Name</th><th>Designer Name</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <div id="dumper-convars" class="tab-content">
+        <div class="toolbar">
+          <button id="dump-convars-json">Export JSON</button>
+        </div>
+        <div class="table-wrap">
+          <table id="dumper-convars-table">
+            <thead><tr><th>Name</th><th>Type</th><th>Default</th><th>Flags</th><th>Description</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <div id="dumper-commands" class="tab-content">
+        <div class="toolbar">
+          <button id="dump-commands-json">Export JSON</button>
+        </div>
+        <div class="table-wrap">
+          <table id="dumper-commands-table">
+            <thead><tr><th>Name</th><th>Flags</th><th>Description</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="panel-event-logger" class="panel">
+    <div class="panel-header">Event Logger</div>
+    <div class="panel-body">
+      <div class="toolbar">
+        <button id="event-pause-btn">Pause</button>
+        <button id="event-clear-btn">Clear</button>
+        <span class="event-count" id="event-count">Events: 0</span>
+      </div>
+      <div class="tabs">
+        <button class="tab active" data-etab="events-all">All</button>
+        <button class="tab" data-etab="events-incoming">Incoming (C->S)</button>
+        <button class="tab" data-etab="events-outgoing">Outgoing (S->C)</button>
+      </div>
+      <div class="split-v">
+        <div class="split-top">
+          <div class="table-wrap" id="event-log-wrap">
+            <table id="event-log-table">
+              <thead><tr><th>Time</th><th>Dir</th><th>Name</th><th>Sender</th><th>Size</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="split-bottom">
+          <pre id="event-detail">Select an event to view details...</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="welcome-modal" class="modal" style="display:none">
+  <div class="modal-content">
+    <h2>CS2ServerGUI</h2>
+    <p>CS2ServerGUI is a debugging tool designed for development purposes. It is not intended for use in production environments.</p>
+    <p>This tool provides access to internal server systems including entity inspection, network message logging, convar/command management, and more.</p>
+    <button id="welcome-understand">I understand</button>
+  </div>
+</div>
+
+<script src="js/app.js"></script>
+</body>
+</html>
