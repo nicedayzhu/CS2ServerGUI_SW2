@@ -1,0 +1,7 @@
+target("CS2ServerGUICore")
+    set_kind("shared")
+    add_files("src/core.cpp")
+    set_languages("cxx20")
+    set_runtimes("MT")
+    set_symbols("debug")
+    add_defines("COMPILER_MSVC", "COMPILER_MSVC64", "WIN32", "WINDOWS")

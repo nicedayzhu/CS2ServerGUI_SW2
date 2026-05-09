@@ -29,6 +29,10 @@
     </Content>
   </ItemGroup>
 
+  <Target Name="CopyNativeDll" AfterTargets="Publish">
+    <Copy SourceFiles="native\build\windows\x64\release\CS2ServerGUICore.dll" DestinationFolder="$(PublishDir)" Condition="Exists('native\build\windows\x64\release\CS2ServerGUICore.dll')" />
+  </Target>
+
   <Target Name="CreateZip" AfterTargets="Publish">
     <ItemGroup>
       <PublishFiles Include="$(PublishDir)**\*.*" />
