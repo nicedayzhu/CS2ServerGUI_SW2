@@ -21,9 +21,12 @@ public class StringTableViewerService
         "instancebaseline", "lightstyles",
     };
 
-    public StringTableViewerService(ISwiftlyCore core)
+    private readonly NativeCore? _native;
+
+    public StringTableViewerService(ISwiftlyCore core, NativeCore? native = null)
     {
         _core = core;
+        _native = native;
         _logger = core.LoggerFactory.CreateLogger("CS2ServerGUI.StringTable");
     }
 

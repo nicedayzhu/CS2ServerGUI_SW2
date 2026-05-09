@@ -15,6 +15,18 @@ public sealed unsafe class NativeCore : IDisposable
     [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern void RemoveNetHooks();
 
+    [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int EnumerateConVars(IntPtr icvarPtr, IntPtr buffer, int bufferSize);
+
+    [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int EnumerateCommands(IntPtr icvarPtr, IntPtr buffer, int bufferSize);
+
+    [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int UnlockAll(IntPtr icvarPtr);
+
+    [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int EnumerateStringTables(IntPtr containerPtr, IntPtr buffer, int bufferSize);
+
     private readonly ISwiftlyCore _core;
     private readonly NetMessageLoggerService _logger;
     private readonly ILogger _log;
@@ -77,4 +89,55 @@ public sealed unsafe class NativeCore : IDisposable
     }
 
     public void Dispose() => Stop();
+
+    // ===== Public wrappers for other services =====
+    public string? GetConVarsJson()
+    {
+        try
+        {
+            var icvarPtr = _core.Memory.GetInterfaceByName("VEngineCvar007");
+            if (icvarPtr == null) return null;
+            var buf = Marshal.AllocHGlobal(65536);
+            try { var len = EnumerateConVars((IntPtr)icvarPtr.Value, buf, 65535); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { return null; }
+    }
+
+    public string? GetCommandsJson()
+    {
+        try
+        {
+            var icvarPtr = _core.Memory.GetInterfaceByName("VEngineCvar007");
+            if (icvarPtr == null) return null;
+            var buf = Marshal.AllocHGlobal(65536);
+            try { var len = EnumerateCommands((IntPtr)icvarPtr.Value, buf, 65535); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { return null; }
+    }
+
+    public int UnlockAllConVars()
+    {
+        try
+        {
+            var icvarPtr = _core.Memory.GetInterfaceByName("VEngineCvar007");
+            if (icvarPtr == null) return 0;
+            return UnlockAll((IntPtr)icvarPtr.Value);
+        }
+        catch { return 0; }
+    }
+
+    public string? GetStringTablesJson()
+    {
+        try
+        {
+            var containerPtr = _core.Memory.GetInterfaceByName("Source2EngineToServerStringTable001");
+            if (containerPtr == null) return null;
+            var buf = Marshal.AllocHGlobal(65536);
+            try { var len = EnumerateStringTables((IntPtr)containerPtr.Value, buf, 65535); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { return null; }
+    }
 }

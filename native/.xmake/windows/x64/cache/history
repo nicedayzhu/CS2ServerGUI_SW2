@@ -3,6 +3,11 @@
         "xmake build",
         [[xmake lua "C:\\Program Files\\xmake\\modules\\private\\utils\\statistics.lua"]],
         "xmake f -c -y",
+        "xmake build",
+        "xmake build",
+        "xmake build",
+        "xmake build",
+        "xmake build",
         "xmake build"
     }
 }

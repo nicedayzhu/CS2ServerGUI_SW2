@@ -43,12 +43,10 @@ public partial class CS2ServerGUIPlugin : BasePlugin
         _entityBrowser = new EntityBrowserService(Core);
         _netMessageLogger = new NetMessageLoggerService(Core);
         _nativeCore = new NativeCore(Core, _netMessageLogger);
-        _conVarDumper = new ConVarDumperService(Core);
-        _unlockService = new UnlockService(Core);
+        _conVarDumper = new ConVarDumperService(Core, _nativeCore);
+        _unlockService = new UnlockService(Core, _nativeCore);
 
         _nativeCore.Start();
-
-        _conVarDumper.StartListening();
 
         _webServer = new WebServerService(
             Core,
@@ -71,7 +69,6 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     {
         Logger.LogInformation("CS2ServerGUI unloading...");
 
-        _conVarDumper?.StopListening();
         _nativeCore?.Dispose();
         _webServer?.Stop();
         _netMessageLogger?.Dispose();

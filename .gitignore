@@ -2,6 +2,8 @@
 build/
 obj/
 bin/
+native/build/
+native/.xmake/
 
 # IDE
 .vs/
