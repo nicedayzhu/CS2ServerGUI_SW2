@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
+using SwiftlyS2.Shared.Events;
 using SwiftlyS2.Shared.Plugins;
 using CS2ServerGUI.Web;
 using CS2ServerGUI.Services;
@@ -21,6 +22,7 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     private WebServerService? _webServer;
     private EntityBrowserService? _entityBrowser;
     private NetMessageLoggerService? _netMessageLogger;
+    private NetMessageHookService? _netMessageHook;
     private ConVarDumperService? _conVarDumper;
     private UnlockService? _unlockService;
 
@@ -40,8 +42,13 @@ public partial class CS2ServerGUIPlugin : BasePlugin
 
         _entityBrowser = new EntityBrowserService(Core);
         _netMessageLogger = new NetMessageLoggerService(Core);
+        _netMessageHook = new NetMessageHookService(Core, _netMessageLogger);
         _conVarDumper = new ConVarDumperService(Core);
         _unlockService = new UnlockService(Core);
+
+        _netMessageHook.Start();
+
+        _conVarDumper.StartListening();
 
         _webServer = new WebServerService(
             Core,
@@ -64,6 +71,8 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     {
         Logger.LogInformation("CS2ServerGUI unloading...");
 
+        _conVarDumper?.StopListening();
+        _netMessageHook?.Dispose();
         _webServer?.Stop();
         _netMessageLogger?.Dispose();
 

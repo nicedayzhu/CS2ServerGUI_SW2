@@ -191,5 +191,5 @@ public sealed class ServerStatus
     public string ServerIP { get; set; } = "";
 
     [JsonPropertyName("isEventLogging")]
-    public bool IsEventLogging { get; set; }
+    public bool IsEventLogging { get; set; } = true;
 }
