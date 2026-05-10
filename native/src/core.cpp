@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cstdarg>
 
 // s2sdk — only for net message parsing
 #include <networksystem/inetworkmessages.h>
@@ -244,203 +245,226 @@ EXPORT int GetTableStrings(void* containerPtr, int tableIndex, char* buffer, int
 	return off;
 }
 
-// ============ Entity schema field walker (same as original CS2ServerGUI) ============
+// ============ Entity schema field walker (adapted from original CS2ServerGUI) ============
 
-static void SchemaToString(CSchemaType* pType, CBufferString& buf)
-{
-	if (!pType) { buf.Insert(0, "?", 1); return; }
-	switch (pType->m_eTypeCategory)
-	{
-	case SCHEMA_TYPE_DECLARED_CLASS: {
-		auto* dc = reinterpret_cast<CSchemaType_DeclaredClass*>(pType);
-		buf.Insert(0, dc->m_pClassInfo ? dc->m_pClassInfo->m_pszName : "class", -1);
-		return;
-	}
-	case SCHEMA_TYPE_POINTER: {
-		auto* ptr = reinterpret_cast<CSchemaType_Ptr*>(pType);
-		SchemaToString(ptr->m_pObjectType, buf);
-		buf.Insert(buf.Length(), "*", 1);
-		return;
-	}
-	case SCHEMA_TYPE_FIXED_ARRAY: {
-		auto* fa = reinterpret_cast<CSchemaType_FixedArray*>(pType);
-		SchemaToString(fa->m_pElementType, buf);
-		char tmp[32]; int n = snprintf(tmp, 32, "[%d]", fa->m_nElementCount);
-		buf.Insert(buf.Length(), tmp, n);
-		return;
-	}
-	case SCHEMA_TYPE_ATOMIC:
-		if (pType->m_eAtomicCategory == SCHEMA_ATOMIC_COLLECTION_OF_T) {
-			auto* col = reinterpret_cast<CSchemaType_Atomic_CollectionOfT*>(pType);
-			SchemaToString(col->m_pTemplateType, buf);
-			buf.Insert(buf.Length(), "[]", 2);
-			return;
-		}
-		break;
-	}
-	char tmp[64];
-	pType->ToString(buf, true); // fallback: use virtual ToString
+#include <entity2/entitysystem.h>
+#include <schemasystem/schemasystem.h>
+
+// Simple string buffer for formatting (avoids CUtlString/CBufferString linking issues)
+struct StrBuf { char* buf; int cap; int len; void append(const char* s, int n) { int c = n; if (len + c >= cap) c = cap - len - 1; if (c > 0) { memcpy(buf + len, s, c); len += c; buf[len] = 0; } } };
+
+static void BufAppendF(StrBuf& b, const char* fmt, ...) {
+	va_list args; va_start(args, fmt);
+	int n = vsnprintf(b.buf + b.len, b.cap - b.len, fmt, args);
+	va_end(args);
+	if (n > 0) { b.len += (n < b.cap - b.len ? n : b.cap - b.len - 1); b.buf[b.len] = 0; }
 }
 
-static void ReadFieldValue(void* addr, CSchemaType* pType, CBufferString& buf)
-{
-	if (!addr || !pType) { buf.Insert(0, "null", 4); return; }
-	switch (pType->m_eTypeCategory)
-	{
-	case SCHEMA_TYPE_BUILTIN: {
-		uint8 raw[8] = {}; memcpy(raw, addr, 8);
-		switch (reinterpret_cast<CSchemaType_Builtin*>(pType)->m_eBuiltinType) {
-		case SCHEMA_BUILTIN_TYPE_INT8: { char tmp[16]; snprintf(tmp, 16, "%d", (int)*(int8*)raw); buf.Insert(0, tmp, -1); return; }
-		case SCHEMA_BUILTIN_TYPE_UINT8: { char tmp[16]; snprintf(tmp, 16, "%u", (unsigned)*(uint8*)raw); buf.Insert(0, tmp, -1); return; }
-		case SCHEMA_BUILTIN_TYPE_INT16: { char tmp[16]; snprintf(tmp, 16, "%d", (int)*(int16*)raw); buf.Insert(0, tmp, -1); return; }
-		case SCHEMA_BUILTIN_TYPE_UINT16: { char tmp[16]; snprintf(tmp, 16, "%u", (unsigned)*(uint16*)raw); buf.Insert(0, tmp, -1); return; }
-		case SCHEMA_BUILTIN_TYPE_INT32: { char tmp[16]; snprintf(tmp, 16, "%d", *(int32*)raw); buf.Insert(0, tmp, -1); return; }
-		case SCHEMA_BUILTIN_TYPE_UINT32: { char tmp[16]; snprintf(tmp, 16, "%u", *(uint32*)raw); buf.Insert(0, tmp, -1); return; }
-		case SCHEMA_BUILTIN_TYPE_INT64: { char tmp[24]; snprintf(tmp, 24, "%lld", (long long)*(int64*)raw); buf.Insert(0, tmp, -1); return; }
-		case SCHEMA_BUILTIN_TYPE_UINT64: { char tmp[24]; snprintf(tmp, 24, "%llu", (unsigned long long)*(uint64*)raw); buf.Insert(0, tmp, -1); return; }
-		case SCHEMA_BUILTIN_TYPE_FLOAT32: { char tmp[32]; snprintf(tmp, 32, "%.6g", (double)*(float*)raw); buf.Insert(0, tmp, -1); return; }
-		case SCHEMA_BUILTIN_TYPE_FLOAT64: { char tmp[32]; snprintf(tmp, 32, "%.12g", *(double*)raw); buf.Insert(0, tmp, -1); return; }
-		case SCHEMA_BUILTIN_TYPE_BOOL: { buf.Insert(0, *(bool*)raw ? "true" : "false", -1); return; }
-		default: break;
-		}
-		{ char tmp[32]; snprintf(tmp, 32, "0x%llX", (unsigned long long)*(uint64*)raw); buf.Insert(0, tmp, -1); return; }
-	}
-	case SCHEMA_TYPE_POINTER: {
-		void* ptr = *(void**)addr;
-		if (!ptr) { buf.Insert(0, "nullptr", 7); return; }
-		char tmp[24]; snprintf(tmp, 24, "0x%p", ptr); buf.Insert(0, tmp, -1); return;
-	}
-	case SCHEMA_TYPE_DECLARED_CLASS: {
-		auto* dc = reinterpret_cast<CSchemaType_DeclaredClass*>(pType);
-		buf.Insert(0, dc->m_pClassInfo ? dc->m_pClassInfo->m_pszName : "class", -1);
-		return;
-	}
-	case SCHEMA_TYPE_DECLARED_ENUM: {
-		char tmp[16]; snprintf(tmp, 16, "%d", *(int32*)addr); buf.Insert(0, tmp, -1); return;
-	}
-	case SCHEMA_TYPE_ATOMIC:
-		if (pType->m_eAtomicCategory == SCHEMA_ATOMIC_COLLECTION_OF_T) {
-			auto* col = reinterpret_cast<CSchemaType_Atomic_CollectionOfT*>(pType);
-			int count = (int)(intptr_t)col->m_pfnManipulator(SCHEMA_COLLECTION_MANIPULATOR_ACTION_GET_COUNT, addr, 0, 0);
-			char tmp[32]; snprintf(tmp, 32, "[%d]", count); buf.Insert(0, tmp, -1);
-			return;
-		}
-		break;
-	case SCHEMA_TYPE_FIXED_ARRAY: {
-		auto* fa = reinterpret_cast<CSchemaType_FixedArray*>(pType);
-		char tmp[32]; snprintf(tmp, 32, "[%d]", fa->m_nElementCount); buf.Insert(0, tmp, -1);
-		return;
-	}
-	}
-	char tmp[24]; snprintf(tmp, 24, "0x%p", addr); buf.Insert(0, tmp, -1);
+static void WriteJsonEscaped(StrBuf& w, const char* s) {
+	if (!s) { w.append("null", 4); return; }
+	while (*s) { if (*s == '"' || *s == '\\') w.append("\\", 1); w.append(s, 1); s++; }
 }
 
-static void DumpEntitySchemaRecurse(void* pEntity, CSchemaClassInfo* pSchema,
-	char* buf, int bufSize, int& off, int depth)
-{
-	if (!pEntity || !pSchema || depth > 3 || off >= bufSize - 512) return;
+static const char* DumpBuiltinValue(void* value, CSchemaType_Builtin* pType, char* tmp, int tmpSize) {
+	switch (pType->m_eBuiltinType) {
+	case SCHEMA_BUILTIN_TYPE_BOOL:   snprintf(tmp, tmpSize, "%s", *(bool*)value ? "true" : "false"); break;
+	case SCHEMA_BUILTIN_TYPE_CHAR:   snprintf(tmp, tmpSize, "%d", (int)*(char*)value); break;
+	case SCHEMA_BUILTIN_TYPE_INT8:   snprintf(tmp, tmpSize, "%d", (int)*(int8*)value); break;
+	case SCHEMA_BUILTIN_TYPE_UINT8:  snprintf(tmp, tmpSize, "%u", (unsigned)*(uint8*)value); break;
+	case SCHEMA_BUILTIN_TYPE_INT16:  snprintf(tmp, tmpSize, "%d", (int)*(int16*)value); break;
+	case SCHEMA_BUILTIN_TYPE_UINT16: snprintf(tmp, tmpSize, "%u", (unsigned)*(uint16*)value); break;
+	case SCHEMA_BUILTIN_TYPE_INT32:  snprintf(tmp, tmpSize, "%d", *(int32*)value); break;
+	case SCHEMA_BUILTIN_TYPE_UINT32: snprintf(tmp, tmpSize, "%u", *(uint32*)value); break;
+	case SCHEMA_BUILTIN_TYPE_INT64:  snprintf(tmp, tmpSize, "%lld", (long long)*(int64*)value); break;
+	case SCHEMA_BUILTIN_TYPE_UINT64: snprintf(tmp, tmpSize, "%llu", (unsigned long long)*(uint64*)value); break;
+	case SCHEMA_BUILTIN_TYPE_FLOAT32: snprintf(tmp, tmpSize, "%f", (double)*(float*)value); break;
+	case SCHEMA_BUILTIN_TYPE_FLOAT64: snprintf(tmp, tmpSize, "%g", *(double*)value); break;
+	default: snprintf(tmp, tmpSize, "?(Builtin)"); break;
+	}
+	return tmp;
+}
 
-	for (int i = 0; i < pSchema->m_nFieldCount; i++)
-	{
-		if (off >= bufSize - 256) break;
+static const char* FormatAtomicBasicValue(void* value, CSchemaType_Atomic* pType, char* tmp, int tmpSize) {
+	if (!pType->m_pAtomicInfo) return "?(Atomic)";
+	const char* name = pType->m_pAtomicInfo->m_pszName;
+	if (!strcmp(name, "Vector")) { auto& v = *(Vector*)value; snprintf(tmp, tmpSize, "%f %f %f", v.x, v.y, v.z); return tmp; }
+	if (!strcmp(name, "Vector2D")) { auto& v = *(Vector2D*)value; snprintf(tmp, tmpSize, "%f %f", v.x, v.y); return tmp; }
+	if (!strcmp(name, "Vector4D")) { auto& v = *(Vector4D*)value; snprintf(tmp, tmpSize, "%f %f %f %f", v.x, v.y, v.z, v.w); return tmp; }
+	if (!strcmp(name, "QAngle")) { auto& v = *(QAngle*)value; snprintf(tmp, tmpSize, "%f %f %f", v.x, v.y, v.z); return tmp; }
+	if (!strcmp(name, "Color")) { auto& c = *(Color*)value; snprintf(tmp, tmpSize, "%d %d %d %d", c.r(), c.g(), c.b(), c.a()); return tmp; }
+	if (!strcmp(name, "CUtlSymbolLarge")) { snprintf(tmp, tmpSize, "\"%s\"", ((CUtlSymbolLarge*)value)->String()); return tmp; }
+	if (!strcmp(name, "CUtlString")) { snprintf(tmp, tmpSize, "\"%s\"", ((CUtlString*)value)->Get()); return tmp; }
+	if (!strcmp(name, "CNetworkedQuantizedFloat")) { snprintf(tmp, tmpSize, "%f", *(float*)value); return tmp; }
+	if (!strcmp(name, "CUtlStringToken")) { snprintf(tmp, tmpSize, "%u", ((CUtlStringToken*)value)->GetHashCode()); return tmp; }
+	if (!strcmp(name, "CUtlStringSymbolLarge")) { snprintf(tmp, tmpSize, "\"%s\"", ((CUtlSymbolLarge*)value)->String()); return tmp; }
+	return "?(Atomic)";
+}
+
+static const char* FormatAtomicTValue(void* value, CSchemaType_Atomic_T* pType, char* tmp, int tmpSize) {
+	if (!pType->m_pAtomicInfo) return "?(AtomicT)";
+	if (!strcmp(pType->m_pAtomicInfo->m_pszName, "CHandle")) {
+		auto& handle = *(CEntityHandle*)value;
+		snprintf(tmp, tmpSize, "CHandle[#%d]", handle.GetEntryIndex());
+		return tmp;
+	}
+	return "?(AtomicT)";
+}
+
+static void FormatStringValue(void* ptr, CSchemaType* pType, bool* isNested, const char* fieldName, char* out, int outSize) {
+	if (!ptr) { snprintf(out, outSize, "[null]"); return; }
+	if (pType->m_eTypeCategory == SCHEMA_TYPE_BUILTIN) {
+		snprintf(out, outSize, "%s", DumpBuiltinValue(ptr, (CSchemaType_Builtin*)pType, out, outSize));
+		return;
+	}
+	if (pType->m_eTypeCategory == SCHEMA_TYPE_POINTER) {
+		void* deref = *(void**)ptr;
+		snprintf(out, outSize, deref ? "0x%p" : "nullptr", deref);
+		return;
+	}
+	if (pType->m_eTypeCategory == SCHEMA_TYPE_FIXED_ARRAY) {
+		auto* fa = (CSchemaType_FixedArray*)pType;
+		if (fa->m_pElementType->m_eTypeCategory == SCHEMA_TYPE_BUILTIN &&
+			((CSchemaType_Builtin*)fa->m_pElementType)->m_eBuiltinType == SCHEMA_BUILTIN_TYPE_CHAR) {
+			snprintf(out, outSize, "\"%s\"", (char*)ptr);
+			return;
+		}
+		*isNested = true;
+		return;
+	}
+	if (pType->m_eTypeCategory == SCHEMA_TYPE_ATOMIC) {
+		if (pType->m_eAtomicCategory == SCHEMA_ATOMIC_PLAIN) {
+			snprintf(out, outSize, "%s", FormatAtomicBasicValue(ptr, (CSchemaType_Atomic*)pType, out, outSize));
+			return;
+		}
+		if (pType->m_eAtomicCategory == SCHEMA_ATOMIC_T) {
+			snprintf(out, outSize, "%s", FormatAtomicTValue(ptr, (CSchemaType_Atomic_T*)pType, out, outSize));
+			return;
+		}
+	}
+	if (pType->m_eTypeCategory == SCHEMA_TYPE_DECLARED_CLASS) {
+		auto* dc = (CSchemaType_DeclaredClass*)pType;
+		snprintf(out, outSize, "%s", dc->m_pClassInfo ? dc->m_pClassInfo->m_pszName : "class");
+		*isNested = true;
+		return;
+	}
+	if (pType->m_eTypeCategory == SCHEMA_TYPE_DECLARED_ENUM) {
+		auto* de = (CSchemaType_DeclaredEnum*)pType;
+		if (de->m_pEnumInfo) {
+			auto* ei = de->m_pEnumInfo;
+			for (int i = 0; i < ei->m_nEnumeratorCount; i++) {
+				auto& en = ei->m_pEnumerators[i];
+				int64 val = ei->m_nSize == 8 ? *(int64*)ptr : ei->m_nSize == 4 ? *(int32*)ptr : ei->m_nSize == 2 ? *(int16*)ptr : *(int8*)ptr;
+				if (en.m_nValue == val) { snprintf(out, outSize, "%s", en.m_pszName); return; }
+			}
+		}
+		snprintf(out, outSize, "?(Enum)");
+		return;
+	}
+}
+
+// Builds JSON for schema fields recursively (depth-limited)
+static void DumpSchemaRecurse(void* pEntity, CSchemaClassInfo* pSchema, StrBuf& out, int depth) {
+	if (!pEntity || !pSchema || depth > 4 || out.len >= out.cap - 512) return;
+
+	for (int i = 0; i < pSchema->m_nFieldCount; i++) {
+		if (out.len >= out.cap - 256) break;
 		auto& field = pSchema->m_pFields[i];
-		void* fieldAddr = (uint8*)pEntity + field.m_nSingleInheritanceOffset;
+		void* fieldPtr = (uint8*)pEntity + field.m_nSingleInheritanceOffset;
 		auto* pType = field.m_pType;
 		if (!pType) continue;
 
-		CBufferStringN<256> typeBuf;
-		SchemaToString(pType, typeBuf);
+		// Get type name: use the type traits or UseToString on pType
+		const char* typeName = "?";
+		auto eCat = pType->m_eTypeCategory;
+		auto eAtom = pType->m_eAtomicCategory;
+		if (eCat == SCHEMA_TYPE_DECLARED_CLASS) {
+			auto* dc = (CSchemaType_DeclaredClass*)pType;
+			typeName = dc->m_pClassInfo ? dc->m_pClassInfo->m_pszName : "class";
+		} else if (eCat == SCHEMA_TYPE_POINTER) {
+			auto* pt = (CSchemaType_Ptr*)pType;
+			typeName = "ptr";
+		} else if (eCat == SCHEMA_TYPE_ATOMIC) {
+			if (eAtom == SCHEMA_ATOMIC_COLLECTION_OF_T) typeName = "CUtlVector";
+			else if (eAtom == SCHEMA_ATOMIC_T) typeName = "CHandle";
+			else {
+				auto* at = (CSchemaType_Atomic*)pType;
+				typeName = at->m_pAtomicInfo ? at->m_pAtomicInfo->m_pszName : "atomic";
+			}
+		} else if (eCat == SCHEMA_TYPE_FIXED_ARRAY) typeName = "fixedarray";
+		else if (eCat == SCHEMA_TYPE_BUILTIN) {
+			auto* bt = (CSchemaType_Builtin*)pType;
+			switch (bt->m_eBuiltinType) {
+				case SCHEMA_BUILTIN_TYPE_BOOL: typeName = "bool"; break;
+				case SCHEMA_BUILTIN_TYPE_CHAR: typeName = "char"; break;
+				case SCHEMA_BUILTIN_TYPE_INT8: typeName = "int8"; break;
+				case SCHEMA_BUILTIN_TYPE_UINT8: typeName = "uint8"; break;
+				case SCHEMA_BUILTIN_TYPE_INT16: typeName = "int16"; break;
+				case SCHEMA_BUILTIN_TYPE_UINT16: typeName = "uint16"; break;
+				case SCHEMA_BUILTIN_TYPE_INT32: typeName = "int32"; break;
+				case SCHEMA_BUILTIN_TYPE_UINT32: typeName = "uint32"; break;
+				case SCHEMA_BUILTIN_TYPE_INT64: typeName = "int64"; break;
+				case SCHEMA_BUILTIN_TYPE_UINT64: typeName = "uint64"; break;
+				case SCHEMA_BUILTIN_TYPE_FLOAT32: typeName = "float"; break;
+				case SCHEMA_BUILTIN_TYPE_FLOAT64: typeName = "double"; break;
+				default: typeName = "builtin"; break;
+			}
+		} else if (eCat == SCHEMA_TYPE_DECLARED_ENUM) typeName = "enum";
 
-		CBufferStringN<512> valBuf;
-		int nestedDepth = -1;
-		if (pType->m_eTypeCategory == SCHEMA_TYPE_DECLARED_CLASS)
-		{
-			ReadFieldValue(fieldAddr, pType, valBuf);
-			nestedDepth = depth;
-		}
-		else if (pType->m_eTypeCategory == SCHEMA_TYPE_POINTER)
-		{
-			ReadFieldValue(fieldAddr, pType, valBuf);
-		}
-		else if (pType->m_eTypeCategory == SCHEMA_TYPE_ATOMIC &&
-			pType->m_eAtomicCategory == SCHEMA_ATOMIC_COLLECTION_OF_T)
-		{
-			ReadFieldValue(fieldAddr, pType, valBuf);
-			nestedDepth = depth;
-		}
-		else if (pType->m_eTypeCategory == SCHEMA_TYPE_FIXED_ARRAY)
-		{
-			ReadFieldValue(fieldAddr, pType, valBuf);
-			nestedDepth = depth;
-		}
-		else
-		{
-			ReadFieldValue(fieldAddr, pType, valBuf);
-		}
+		char valueStr[256] = {};
+		bool isNested = false;
+		FormatStringValue(fieldPtr, pType, &isNested, field.m_pszName, valueStr, sizeof(valueStr));
 
-		off += snprintf(buf + off, bufSize - off,
-			"{\"name\":\"%s\",\"type\":\"%s\",\"offset\":%d,\"value\":\"%s\",\"children\":",
-			field.m_pszName, typeBuf.Get(), field.m_nSingleInheritanceOffset, valBuf.Get());
+		BufAppendF(out, "{\"name\":\"%s\",\"type\":\"%s\",\"offset\":%d,\"value\":\"", field.m_pszName, typeName, field.m_nSingleInheritanceOffset);
+		WriteJsonEscaped(out, valueStr);
+		out.append("\",\"children\":", 12);
 
-		if (nestedDepth >= 0 && nestedDepth < 3)
-		{
-			buf[off++] = '[';
-			int childrenBefore = off;
+		if (isNested && depth < 4) {
+			out.append("[", 1);
+			int kidsBefore = out.len;
 
-			if (pType->m_eTypeCategory == SCHEMA_TYPE_DECLARED_CLASS)
-			{
-				auto* dc = reinterpret_cast<CSchemaType_DeclaredClass*>(pType);
-				if (dc->m_pClassInfo)
-					DumpEntitySchemaRecurse(fieldAddr, dc->m_pClassInfo, buf, bufSize, off, nestedDepth + 1);
-				for (int b = 0; b < (dc->m_pClassInfo ? dc->m_pClassInfo->m_nBaseClassCount : 0); b++)
-				{
-					auto& base = dc->m_pClassInfo->m_pBaseClasses[b];
-					DumpEntitySchemaRecurse(fieldAddr, base.m_pClass, buf, bufSize, off, nestedDepth + 1);
+			if (eCat == SCHEMA_TYPE_DECLARED_CLASS) {
+				auto* dc = (CSchemaType_DeclaredClass*)pType;
+				if (dc->m_pClassInfo) {
+					DumpSchemaRecurse(fieldPtr, dc->m_pClassInfo, out, depth + 1);
+					for (int b = 0; b < dc->m_pClassInfo->m_nBaseClassCount; b++)
+						DumpSchemaRecurse(fieldPtr, dc->m_pClassInfo->m_pBaseClasses[b].m_pClass, out, depth + 1);
+				}
+			} else if (eCat == SCHEMA_TYPE_ATOMIC && eAtom == SCHEMA_ATOMIC_COLLECTION_OF_T) {
+				auto* col = (CSchemaType_Atomic_CollectionOfT*)pType;
+				int count = (int)(intptr_t)col->m_pfnManipulator(SCHEMA_COLLECTION_MANIPULATOR_ACTION_GET_COUNT, fieldPtr, 0, 0);
+				for (int ei = 0; ei < count && ei < 50 && out.len < out.cap - 256; ei++) {
+					void* elem = (void*)col->m_pfnManipulator(SCHEMA_COLLECTION_MANIPULATOR_ACTION_GET_ELEMENT_CONST, fieldPtr, ei, 0);
+					char ev[256] = {}, en[16]; snprintf(en, 16, "[%d]", ei);
+					bool nest = false;
+					FormatStringValue(elem, col->m_pTemplateType, &nest, en, ev, sizeof(ev));
+					BufAppendF(out, "{\"name\":\"%s\",\"type\":\"elem\",\"offset\":0,\"value\":\"", en);
+					WriteJsonEscaped(out, ev);
+					out.append("\",\"children\":[]},", 17);
+				}
+			} else if (eCat == SCHEMA_TYPE_FIXED_ARRAY) {
+				auto* fa = (CSchemaType_FixedArray*)pType;
+				for (int ei = 0; ei < fa->m_nElementCount && ei < 50 && out.len < out.cap - 256; ei++) {
+					void* elem = (uint8*)fieldPtr + fa->m_nElementSize * ei;
+					char ev[256] = {}, en[16]; snprintf(en, 16, "[%d]", ei);
+					bool nest = false;
+					FormatStringValue(elem, fa->m_pElementType, &nest, en, ev, sizeof(ev));
+					BufAppendF(out, "{\"name\":\"%s\",\"type\":\"elem\",\"offset\":%d,\"value\":\"", en, (int)(fa->m_nElementSize * ei));
+					WriteJsonEscaped(out, ev);
+					out.append("\",\"children\":[]},", 17);
 				}
 			}
-			else if (pType->m_eTypeCategory == SCHEMA_TYPE_ATOMIC &&
-				pType->m_eAtomicCategory == SCHEMA_ATOMIC_COLLECTION_OF_T)
-			{
-				auto* col = reinterpret_cast<CSchemaType_Atomic_CollectionOfT*>(pType);
-				int count = (int)(intptr_t)col->m_pfnManipulator(SCHEMA_COLLECTION_MANIPULATOR_ACTION_GET_COUNT, fieldAddr, 0, 0);
-				for (int ei = 0; ei < count && ei < 50 && off < bufSize - 256; ei++)
-				{
-					void* elem = (void*)col->m_pfnManipulator(SCHEMA_COLLECTION_MANIPULATOR_ACTION_GET_ELEMENT_CONST, fieldAddr, ei, 0);
-					char eName[16]; snprintf(eName, 16, "[%d]", ei);
-					CBufferStringN<256> evBuf;
-					ReadFieldValue(elem, col->m_pTemplateType, evBuf);
-					off += snprintf(buf + off, bufSize - off,
-						"{\"name\":\"%s\",\"type\":\"elem\",\"offset\":%d,\"value\":\"%s\",\"children\":[]},", eName, 0, evBuf.Get());
-				}
-			}
-			else if (pType->m_eTypeCategory == SCHEMA_TYPE_FIXED_ARRAY)
-			{
-				auto* fa = reinterpret_cast<CSchemaType_FixedArray*>(pType);
-				for (int ei = 0; ei < fa->m_nElementCount && ei < 50 && off < bufSize - 256; ei++)
-				{
-					void* elem = (uint8*)fieldAddr + fa->m_nElementSize * ei;
-					char eName[16]; snprintf(eName, 16, "[%d]", ei);
-					CBufferStringN<256> evBuf;
-					ReadFieldValue(elem, fa->m_pElementType, evBuf);
-					off += snprintf(buf + off, bufSize - off,
-						"{\"name\":\"%s\",\"type\":\"elem\",\"offset\":%d,\"value\":\"%s\",\"children\":[]},", eName, 0, evBuf.Get());
-				}
-			}
 
-			if (off == childrenBefore) buf[off++] = ']';
-			else { if (buf[off - 1] == ',') off--; buf[off++] = ']'; }
+			if (out.len == kidsBefore) out.append("]", 1);
+			else { if (out.buf[out.len - 1] == ',') out.len--; out.append("]", 1); }
+		} else {
+			out.append("[]", 2);
 		}
-		else
-		{
-			buf[off++] = '['; buf[off++] = ']';
-		}
-		buf[off++] = '}'; buf[off++] = ',';
+		out.append("},", 2);
 	}
 
-	for (int i = 0; i < pSchema->m_nBaseClassCount; i++)
-	{
-		auto& base = pSchema->m_pBaseClasses[i];
-		DumpEntitySchemaRecurse(pEntity, base.m_pClass, buf, bufSize, off, depth);
+	// Base classes
+	for (int i = 0; i < pSchema->m_nBaseClassCount; i++) {
+		DumpSchemaRecurse(pEntity, pSchema->m_pBaseClasses[i].m_pClass, out, depth);
 	}
 }
 
@@ -452,11 +476,12 @@ EXPORT int GetEntitySchemaFields(void* entityPtr, char* buffer, int bufferSize)
 	auto* pSchema = schemaPtr.Get();
 	if (!pSchema) { int n = snprintf(buffer, bufferSize, "[]"); return n; }
 
-	int off = snprintf(buffer, bufferSize, "[");
-	DumpEntitySchemaRecurse(entity, pSchema, buffer, bufferSize, off, 0);
-	if (off > 1 && buffer[off - 1] == ',') off--;
-	off += snprintf(buffer + off, bufferSize - off, "]");
-	return off;
+	StrBuf sb = { buffer, bufferSize, 0 };
+	sb.append("[", 1);
+	DumpSchemaRecurse(entity, pSchema, sb, 0);
+	if (sb.len > 1 && sb.buf[sb.len - 1] == ',') sb.len--;
+	sb.append("]", 1);
+	return sb.len;
 }
 
 } // extern "C"

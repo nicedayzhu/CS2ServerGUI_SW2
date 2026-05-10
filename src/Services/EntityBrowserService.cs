@@ -51,17 +51,22 @@ public class EntityBrowserService
                 System.Globalization.NumberStyles.HexNumber, null, out var targetAddr) && targetAddr != 0)
             {
                 // Try native schema walker first
-                var nativeJson = _native?.GetEntitySchemaJson((IntPtr)targetAddr);
-                if (!string.IsNullOrEmpty(nativeJson) && nativeJson.Length > 4 && nativeJson != "[]")
+                try
                 {
-                    try
+                    var nativeJson = _native?.GetEntitySchemaJson((IntPtr)targetAddr);
+                    if (!string.IsNullOrEmpty(nativeJson) && nativeJson.Length > 4 && nativeJson != "[]")
                     {
                         using var doc = System.Text.Json.JsonDocument.Parse(nativeJson);
                         ParseSchemaArray(doc.RootElement, result);
-                        return result;
+                        if (result.Count > 0)
+                        {
+                            _logger.LogDebug("Native schema returned {Count} fields", result.Count);
+                            return result;
+                        }
                     }
-                    catch { }
+                    _logger.LogDebug("Native schema failed, nativeJson len={Len}", nativeJson?.Length ?? -1);
                 }
+                catch (Exception ex) { _logger.LogWarning(ex, "Native schema walker failed"); }
             }
         }
         catch { }
