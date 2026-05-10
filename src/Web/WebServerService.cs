@@ -57,8 +57,11 @@ public sealed class WebServerService : IDisposable
             _wwwrootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot");
 
         _cts = new CancellationTokenSource();
-        _listener = new TcpListener(IPAddress.Parse(_config.BindAddress == "localhost" || _config.BindAddress == "0.0.0.0"
-            ? "127.0.0.1" : _config.BindAddress), _config.Port);
+        _listener = new TcpListener(IPAddress.Parse(_config.BindAddress == "0.0.0.0"
+            ? "0.0.0.0"
+            : _config.BindAddress == "localhost"
+                ? "127.0.0.1"
+                : _config.BindAddress), _config.Port);
         _listener.Start();
 
         _ = Task.Run(() => AcceptLoop(_cts.Token));

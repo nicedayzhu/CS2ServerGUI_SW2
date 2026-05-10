@@ -1,6 +1,6 @@
 {
   "Port": 27777,
-  "BindAddress": "localhost",
+  "BindAddress": "0.0.0.0",
   "Token": "",
   "WelcomeSeen": false
 }
