@@ -22,8 +22,8 @@ public class PlayerService
 
         try
         {
-            var players = _core.PlayerManager.GetAllPlayers();
-            foreach (var player in players)
+            var snapshot = _core.PlayerManager.GetAllPlayers().ToArray();
+            foreach (var player in snapshot)
             {
                 if (player == null || !player.IsValid)
                     continue;

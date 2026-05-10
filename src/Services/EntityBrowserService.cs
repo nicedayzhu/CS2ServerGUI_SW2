@@ -22,7 +22,8 @@ public class EntityBrowserService
         var result = new List<EntityInfo>();
         try
         {
-            foreach (var entity in _core.EntitySystem.GetAllEntities())
+            var snapshot = _core.EntitySystem.GetAllEntities().ToArray();
+            foreach (var entity in snapshot)
             {
                 if (!entity.IsValid) continue;
                 var vtableName = GetClassName(entity);
@@ -47,7 +48,8 @@ public class EntityBrowserService
             long targetAddr = 0;
             if (long.TryParse(ptrStr.Replace("0x", "").Replace("0X", ""), System.Globalization.NumberStyles.HexNumber, null, out var addr))
                 targetAddr = addr;
-            foreach (var entity in _core.EntitySystem.GetAllEntities())
+            var snapshot = _core.EntitySystem.GetAllEntities().ToArray();
+            foreach (var entity in snapshot)
             {
                 if (!entity.IsValid) continue;
                 if (targetAddr != 0 && (long)entity.Address != targetAddr) continue;
@@ -150,7 +152,8 @@ public class EntityBrowserService
         try
         {
             var seen = new HashSet<string>();
-            foreach (var entity in _core.EntitySystem.GetAllEntities())
+            var snapshot = _core.EntitySystem.GetAllEntities().ToArray();
+            foreach (var entity in snapshot)
             {
                 if (!entity.IsValid) continue;
                 var name = GetClassName(entity);
