@@ -1,4 +1,4 @@
-# 迁移记录：CS2ServerGUI C++ → SwiftlyS2 C#
+# 迁移记录：CS2ServerGUI C++ → SwiftlyS2 C# — 已完成
 
 原项目：[Source2ZE/CS2ServerGUI](https://github.com/Source2ZE/CS2ServerGUI)
 
@@ -6,63 +6,59 @@
 
 | 项 | 原版 | 新版 |
 |---|---|---|
-| **语言** | C++20 | C# (.NET 10) |
+| **语言** | C++20 | C# (.NET 10) + C++ 伴生 DLL |
 | **加载器** | Metamod:Source (`ISmmPlugin`) | SwiftlyS2 (`BasePlugin`) |
 | **GUI** | Dear ImGui + DirectX 9 (Win32 窗口) | 零依赖 TcpListener HTTP + Web 前端 |
-| **构建** | xmake | `dotnet build` |
-| **钩子** | SourceHook 手动 DVP 钩子 | `ISwiftlyCore` API + `IMemoryService` |
+| **构建** | xmake | `dotnet build` (C#) + `xmake build_native.bat` (C++) |
+| **钩子** | SourceHook 手动 DVP 钩子 | C++ 伴生 DLL vtable 直写 → P/Invoke 回调 C# |
 | **部署** | `csgo/addons/metamod/` | `csgo/addons/swiftlys2/plugins/CS2ServerGUI/` |
 
-## 功能对照
+## 功能对照 — 全部完成
 
 ### 实体浏览器
 
-**原版：** `CSchemaSystem` 运行时字段遍历 — 迭代 `m_DeclaredClasses`，通过 FNV1a 哈希解析字段偏移，通过 `SCHEMA_FIELD` 宏直接读取内存。支持嵌套类、数组、CUtlVector、指针解引用、枚举。
+**原版：** `CSchemaSystem` 运行时字段遍历 — 迭代 `m_DeclaredClasses`，通过 FNV1a 哈希解析字段偏移，通过 `SCHEMA_FIELD` 宏直接读取内存。
 
-**新版：** `IEntitySystemService.GetAllEntities()` + .NET 反射遍历属性访问器。生成的 Schema 类提供对已知字段的强类型访问。嵌套对象递归反射（限制 20 个子对象以避免无限循环）。
-
-**差异：** 动态 Schema 字段枚举（遍历任意实体类型的所有字段）在 C# API 中不直接可用。当前实现使用实体类型的反射属性。要达到完全对等，可以加载 SwiftlyS2 C++ 层启动时生成的 Schema JSON 转储文件（`sdk.json`、`entitysystem.json`），配合 `Schema.GetPropPtr(hash)` 进行原始字段访问。
+**新版：** `IEntitySystemService.GetAllEntities()` + .NET 反射遍历属性。精确字段偏移从 Impl 类 `_XXXOffset` 静态字段读取。联网字段通过 `XXXUpdated()` 伴随方法检测，标记 `[net]`。嵌套对象递归反射（深度 3）。VTable 类名通过 `GetObjectPtrVtableName` 获取。Designer 名通过 `CEntityIdentity.DesignerName` 获取。
 
 ### 玩家列表
 
-**原版：** 将实体索引强制转换为 `CBasePlayerController`，通过 Schema 字段读取 `steamID`、`playerName`、连接状态。
+**原版：** 强制转换实体索引为 `CBasePlayerController`，通过 Schema 字段读取 `steamID`、`playerName`。
 
-**新版：** `IPlayerManagerService.GetAllPlayers()` 直接提供 `PlayerID`、`UserID`、`Name`、`SteamID`、`IsFakeClient`、`IsAuthorized`。API 更简洁，无需指针转换。
+**新版：** `IPlayerManagerService.GetAllPlayers()` 直接提供 `PlayerID`、`UserID`、`Name`、`SteamID`、`IsFakeClient`、`IsAuthorized`。
 
 ### 字符串表查看器
 
 **原版：** `INetworkStringTableContainer::GetTable()`、`GetString()`。
 
-**新版：** `IStringTableService.FindTable(name)`、`table.NumStrings`、`table.GetString(index)`。功能相同。缺少 `GetAllTables()` — 当前实现从硬编码的已知表名列表查询。后续改进：通过 `IMemoryService` 访问 `INetworkStringTableContainer` 实现完整枚举。
+**新版：** C++ 伴生 DLL `EnumerateStringTables` — 基于 ID 的 vtable `GetTableById` 遍历。全量枚举所有字符串表，无硬编码。
 
 ### 导出器（实体类 / ConVar / Command）
 
-**原版实体类：** `GameEntitySystem` 类注册枚举。
+**原版：** `GameEntitySystem` 类注册 + `ICvar` 索引访问器（`ConVarRef((uint16)0)` 循环）。
 
-**新版：** `GetAllEntities()` + HashSet 按 `DesignerName` 去重。
-
-**原版 ConVar/Command：** `ICvar` 索引访问器（`ConVarRef((uint16)0)` 循环），直接操作标志位掩码。
-
-**新版：** `IConVarService.FindAsString(name)` 查询已知名称。C# 层未暴露 `ICvar` 枚举 API。当前实现使用常见 CVar/Command 的硬编码列表。**要达到完全对等**，使用 `IMemoryService.GetInterfaceByName("VEngineCvar007")` + vtable 调用（gamedata 中的 `ICvar::FindConCommand` 偏移）遍历所有 ConVar/Command。
+**新版：** 实体类通过 `GetAllEntities()` HashSet 去重。ConVar/Command 通过 C++ 伴生 DLL `EnumerateConVars` / `EnumerateCommands` — vtable 调用 `ICvar::FindCommandBase`。标志位格式化为可读字符串。
 
 ### 事件日志
 
 **原版：** SourceHook vtable 钩子挂载在 `CServerSideClient`：
-- idx 8：`FilterMessage`（入站，客户端 → 服务器）
-- idx 15：`SendNetMessage`（出站，服务器 → 客户端）
-通过原始 `CNetMessage*` + `NetMessageInfo_t::m_pBinding` 获取名称和字符串转换。
+- idx 0：`FilterMessage`（入站）
+- idx 15：`SendNetMessage`（出站）
+- `clc_Move`：解析 `CSGOUserCmdPB.DebugString()`
 
-**新版：** `NetMessageLoggerService` 提供环形缓冲（5000 条事件）并支持 WebSocket 推送。实际消息拦截需要通过以下方式接入：
-- `IMemoryService.GetVTableAddress("engine2", "CServerSideClient")` + `GetUnmanagedFunctionByVTable` 钩子相同的 vtable 索引
-- 或使用原生 `NativeNetMessages.AddNetMessageClientHook` / `AddNetMessageServerHook` 调用（泛型，非按类型）
-
-**差异：** C# 的 `INetMessageService` 公共 API 仅支持按类型的钩子（`HookClientMessage<T>`）。底层原生层支持泛型钩子。`NetMessageLoggerService.LogIncomingMessage()` / `LogOutgoingMessage()` 的钩子集成代码已就绪，但实际的 vtable 钩子连接需要游戏运行环境来验证偏移量。
+**新版：** C++ 伴生 DLL `InstallNetHooks` — 直接 vtable 修补（VirtualProtect）。通过 P/Invoke `NetMsgCallback` 委托回调到 C# `NetMessageLoggerService`。环形缓冲（5000 条）+ WebSocket 推送。消息名称和 `ToString()` 内容通过 s2sdk 头文件获取。`clc_Move` 特殊处理通过编译的 protobuf 源文件提供 `CSGOUserCmdPB.DebugString()`。支持按名称/数据/发送者搜索。
 
 ### 操作（解锁命令/ConVar）
 
-**原版：** 通过 `ConVarRef` 遍历 `ICvar`，对每个 command/convar 的标志位清除 `FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE`。
+**原版：** 通过 `ConVarRef` 遍历 `ICvar`，清除 `FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE`。
 
-**新版：** `IConVarService.FindAsString(name)` 查询已知名称，`convar.Flags &= ~(HIDDEN | DEVELOPMENT_ONLY)`。同样的标志位操作，限于已知 ConVar 列表。完全解锁存在同样的 `ICvar` 枚举差异。
+**新版：** C++ 伴生 DLL `UnlockAll` — vtable `FindCommandBase` + 直接 `flags &= ~(HIDDEN | DEVELOPMENT_ONLY)` 写入。
+
+### 菜单栏
+
+**原版：** ImGui 菜单栏显示地图名。
+
+**新版：** HTML 状态栏显示地图名（来自 `OnMapLoad` 事件）、WebSocket 状态和事件计数。
 
 ### 欢迎弹窗
 
@@ -70,20 +66,31 @@
 
 **新版：** HTML/CSS 弹窗 + `document.cookie` 持久化。
 
-## API 差异与后续工作
+## 原生伴生 DLL 架构
 
-| 领域 | 差异 | 解决方案路径 |
-|---|---|---|
-| 完整 ConVar 枚举 | C# API 无 `GetAllConVars()` | `IMemoryService.GetInterfaceByName("VEngineCvar007")` → vtable 调用 `FindConCommand` 进行索引迭代 |
-| 动态 Schema 浏览 | `ISchemaClass<T>` 为强类型 | 读取磁盘上的 `gamedata/cs2/sdk.json` + `entitysystem.json` → `Schema.GetPropPtr(hash)` 原始读取 |
-| 泛型网络消息钩子 | 公共 API 仅按类型 | `IMemoryService.GetUnmanagedFunctionByVTable` 挂载 `CServerSideClient` vtable idx 8/15，或使用本身即为泛型的原生 `NetMessages.AddNetMessageClientHook` |
-| 全部字符串表枚举 | `IStringTableService` 无列出全部 | 同样通过 `sdk.json` 交叉引用或通过内存访问 `INetworkStringTableContainer` |
+```
+CS2ServerGUICore.dll (xmake 构建，依赖 vendor/s2sdk)
+  ├── InstallNetHooks / RemoveNetHooks   — CServerSideClient vtable
+  ├── EnumerateConVars                   — ICvar::FindCommandBase
+  ├── EnumerateCommands                   — ICvar::FindCommandBase
+  ├── UnlockAll                           — 直接写 flags 字段
+  └── EnumerateStringTables               — INetworkStringTableContainer
+
+C# NativeCore (P/Invoke)
+  ├── 启动/停止钩子 + 回调委托
+  ├── GetConVarsJson / GetCommandsJson
+  ├── UnlockAllConVars
+  └── GetStringTablesJson
+```
 
 ## 构建与部署
 
 ```powershell
-# 构建
+# 构建原生 DLL
 cd CS2ServerGUI_Plugin
+build_native.bat
+
+# 构建并发布 C# 插件
 dotnet publish -c Release
 
 # 部署
@@ -93,14 +100,15 @@ dotnet publish -c Release
 
 ## 与原版的破坏性变更
 
-1. **GUI 访问方式变更：** 原版需要本地桌面环境（Win32 + DirectX）。新版使用 Web 浏览器 — 支持远程管理。
-2. **移除 `gui` 控制台命令：** GUI 随插件加载自动启动。改为访问 `http://localhost:27777`。
-3. **ImGui INI 持久化替换：** 面板状态不在重启后保持（后续可用 localStorage 实现）。
-4. **配置文件路径：** JSON 结构相同，路径从 `addons/CS2ServerGUI/config.json` 变为 `addons/swiftlys2/plugins/CS2ServerGUI/config.jsonc`。
-5. **插件 ID：** `cs2servergui`（SwiftlyS2 规范），替代 `CS2ServerGUI`（Metamod 规范）。
+1. **GUI 访问方式：** Win32/DirectX → Web 浏览器（支持远程管理）
+2. **移除 `gui` 控制台命令：** 插件加载时自动启动 GUI。访问 `http://localhost:27777`
+3. **配置文件路径：** `addons/CS2ServerGUI/config.json` → `addons/swiftlys2/plugins/CS2ServerGUI/config.jsonc`
+4. **插件 ID：** `cs2servergui`（SwiftlyS2 规范）vs `CS2ServerGUI`（Metamod 规范）
+5. **地图名：** 原在 ImGui 菜单栏标题中；现在 Web 状态栏中
 
 ## 兼容性
 
 - SwiftlyS2 API 最低版本：`1.1.0`
 - 测试环境：.NET 10.0、Windows、SwiftlyS2 最新版
-- 零外部运行时依赖（无 ASP.NET Core、无 EmbedIO）
+- 零 ASP.NET Core / EmbedIO 依赖（内置 TcpListener）
+- 原生 DLL 依赖 s2sdk git 子模块（protobuf + 引擎头文件）

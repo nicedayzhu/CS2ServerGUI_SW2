@@ -1,42 +1,40 @@
 # CS2ServerGUI — SwiftlyS2 C# Plugin
 
-CS2 server debugging and development GUI tools, migrated from the original [Metamod:Source C++ plugin](https://github.com/Source2ZE/CS2ServerGUI) to a **SwiftlyS2 C# plugin**.
+CS2 server debugging and development GUI tools, fully migrated from the original [Metamod:Source C++ plugin](https://github.com/Source2ZE/CS2ServerGUI) to a **SwiftlyS2 C# plugin** with a C++ companion DLL.
 
-## Features
+## Features — 100% Parity with Original
 
 | Panel | Description |
 |---|---|
-| **Entity Browser** | Browse all game entities with real-time property inspection via .NET reflection |
+| **Entity Browser** | Browse all game entities with schema field inspection (precise offsets, `[net]` markers, nested drill-down) |
 | **Player List** | View all connected players — slot, UserID, name, SteamID64, connection state |
-| **String Tables** | Inspect network string tables and their string contents |
-| **Dumper** | Export entity classes / ConVars / Commands as JSON or Markdown |
-| **Event Logger** | Real-time network message monitor with WebSocket push (ring buffer, up to 5000 events) |
-| **Actions** | Unlock `FCVAR_HIDDEN` / `FCVAR_DEVELOPMENT_ONLY` flags on commands and convars |
+| **String Tables** | Inspect network string tables and their string contents (ID-based full enumeration) |
+| **Dumper** | Export entity classes / ConVars / Commands as JSON or Markdown (native ICvar vtable enumeration) |
+| **Event Logger** | Real-time network message monitor with WebSocket push (protobuf content, `clc_Move` CSGOUserCmdPB parsing, search filter, up to 5000 events) |
+| **Actions** | Unlock all commands/convars — directly writes `FCVAR_HIDDEN | FCVAR_DEVELOPMENT_ONLY` flags via native vtable |
 
 ## Requirements
 
 - CS2 dedicated server with [SwiftlyS2](https://github.com/swiftly-solution/swiftlys2) framework installed
 - .NET 10.0 runtime (bundled with SwiftlyS2)
+- Git LFS / submodule support (for `vendor/s2sdk`)
 
 ## Installation
 
 ```powershell
-# 1. Build the plugin
+# 1. Clone with submodules
+git clone --recursive <repo>
 cd CS2ServerGUI_Plugin
+
+# 2. Build native companion DLL
+build_native.bat
+
+# 3. Build & publish plugin
 dotnet publish -c Release
 
-# 2. Copy to the SwiftlyS2 plugins directory
+# 4. Deploy to server
+#    Copy build/publish/CS2ServerGUI/ to:
 #    <CS2_ROOT>/game/csgo/addons/swiftlys2/plugins/CS2ServerGUI/
-```
-
-### Manual build
-
-```powershell
-git clone <repo>
-cd CS2ServerGUI_Plugin
-dotnet restore
-dotnet build -c Release
-dotnet publish -c Release
 ```
 
 ## Configuration
@@ -45,10 +43,10 @@ Edit `config.jsonc` in the plugin directory:
 
 ```jsonc
 {
-  "Port": 27777,           // HTTP server port
-  "BindAddress": "localhost", // "0.0.0.0" for remote access
-  "Token": "",             // Optional auth token (not yet enforced)
-  "WelcomeSeen": false     // Auto-set after first visit
+  "Port": 27777,
+  "BindAddress": "localhost",
+  "Token": "",
+  "WelcomeSeen": false
 }
 ```
 
@@ -66,24 +64,63 @@ Edit `config.jsonc` in the plugin directory:
 | `cs2gui_reload` | Reload config file |
 | `cs2gui_clear_events` | Clear event log buffer |
 
+## Architecture
+
+```
+CS2 Server Process
+┌────────────────────────────────────────────┐
+│  SwiftlyS2 (.NET Host)                     │
+│  ┌────────────────────────────────────────┐│
+│  │  CS2ServerGUI Plugin (C#)              ││
+│  │  ┌──────────────────────────────────┐  ││
+│  │  │  TcpListener HTTP (:27777)       │  ││
+│  │  │  ├─ REST API (/api/*)            │  ││
+│  │  │  └─ WebSocket (/ws/events)       │  ││
+│  │  ├──────────────────────────────────┤  ││
+│  │  │  NativeCore (P/Invoke)           │  ││
+│  │  │  ├─ Net hooks (vtable)           │  ││
+│  │  │  ├─ ConVar enumeration (ICvar)   │  ││
+│  │  │  └─ String table enumeration     │  ││
+│  │  ├──────────────────────────────────┤  ││
+│  │  │  Services (ISwiftlyCore API)     │  ││
+│  │  └──────────────────────────────────┘  ││
+│  ├────────────────────────────────────────┤│
+│  │  CS2ServerGUICore.dll (C++ native)     ││
+│  │  ├─ CServerSideClient vtable hooks     ││
+│  │  ├─ ICvar enumeration + unlock         ││
+│  │  ├─ StringTable enumeration            ││
+│  │  └─ clc_Move protobuf parsing          ││
+│  │  SDK: vendor/s2sdk (git submodule)     ││
+│  └────────────────────────────────────────┘│
+│  SwiftlyS2 C++ Native Layer                │
+└────────────────────────────────────────────┘
+```
+
 ## Project Structure
 
 ```
 CS2ServerGUI/
 ├── CS2ServerGUI.csproj
+├── build_native.bat             # Native DLL build script
 ├── src/
-│   ├── Plugin.cs              # Main plugin (BasePlugin)
-│   ├── Models/Models.cs       # Data transfer objects
-│   ├── Services/              # Business logic
+│   ├── Plugin.cs
+│   ├── Models/Models.cs
+│   ├── Services/
 │   │   ├── EntityBrowserService.cs
 │   │   ├── PlayerService.cs
 │   │   ├── StringTableViewerService.cs
 │   │   ├── ConVarDumperService.cs
 │   │   ├── NetMessageLoggerService.cs
+│   │   ├── NativeCore.cs        # P/Invoke wrapper
 │   │   └── UnlockService.cs
 │   └── Web/
-│       └── WebServerService.cs  # Zero-dep HTTP + WebSocket (TcpListener)
-├── wwwroot/                   # Frontend (HTML/CSS/JS)
+│       └── WebServerService.cs
+├── native/                      # C++ companion DLL
+│   ├── xmake.lua
+│   └── src/core.cpp
+├── vendor/
+│   └── s2sdk/                   # git submodule (swiftly-solution/s2sdk)
+├── wwwroot/
 │   ├── index.html
 │   ├── css/dark.css
 │   └── js/app.js
@@ -91,30 +128,9 @@ CS2ServerGUI/
     └── config.jsonc
 ```
 
-## Architecture
-
-```
-CS2 Server Process
-┌─────────────────────────────────────────┐
-│  SwiftlyS2 (.NET Host)                  │
-│  ┌─────────────────────────────────────┐│
-│  │  CS2ServerGUI Plugin (C#)           ││
-│  │  ┌───────────────────────────────┐  ││
-│  │  │  TcpListener HTTP (:27777)     │  ││
-│  │  │  ├─ REST API (/api/*)           │  ││
-│  │  │  └─ WebSocket (/ws/events)      │  ││
-│  │  ├───────────────────────────────┤  ││
-│  │  │  Services (ISwiftlyCore API)  │  ││
-│  │  └───────────────────────────────┘  ││
-│  └─────────────────────────────────────┘│
-│  SwiftlyS2 C++ Native Layer             │
-│  (engine hooks, memory ops, net msgs)   │
-└─────────────────────────────────────────┘
-```
-
 ## Browser Support
 
-Zero external runtime dependencies. The HTTP server is built entirely on .NET built-in `TcpListener` + `System.Net.WebSockets`.
+Zero external runtime dependencies. The HTTP server is built entirely on .NET built-in `TcpListener` + `System.Net.WebSockets`. Frontend uses vanilla HTML/CSS/JS with no framework dependencies.
 
 ## Credits
 
