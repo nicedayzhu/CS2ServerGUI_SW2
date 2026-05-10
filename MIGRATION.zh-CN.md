@@ -1,4 +1,4 @@
-# 迁移记录：CS2ServerGUI C++ → SwiftlyS2 C# — 已完成
+# 迁移记录：CS2ServerGUI C++ → SwiftlyS2 C#
 
 原项目：[Source2ZE/CS2ServerGUI](https://github.com/Source2ZE/CS2ServerGUI)
 
@@ -13,7 +13,7 @@
 | **钩子** | SourceHook 手动 DVP 钩子 | C++ 伴生 DLL vtable 直写 → P/Invoke 回调 C# |
 | **部署** | `csgo/addons/metamod/` | `csgo/addons/swiftlys2/plugins/CS2ServerGUI/` |
 
-## 功能对照 — 全部完成
+## 功能对照
 
 ### 实体浏览器
 
@@ -31,7 +31,7 @@
 
 **原版：** `INetworkStringTableContainer::GetTable()`、`GetString()`。
 
-**新版：** C++ 伴生 DLL `EnumerateStringTables` — 基于 ID 的 vtable `GetTableById` 遍历。全量枚举所有字符串表，无硬编码。
+**新版：** C++ 伴生 DLL `EnumerateStringTables` / `GetTableStrings` — 直接走 `INetworkStringTableContainer::GetNumTables()` / `GetTable()` 全量遍历，与原版实现一致。
 
 ### 导出器（实体类 / ConVar / Command）
 
@@ -52,7 +52,7 @@
 
 **原版：** 通过 `ConVarRef` 遍历 `ICvar`，清除 `FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE`。
 
-**新版：** C++ 伴生 DLL `UnlockAll` — vtable `FindCommandBase` + 直接 `flags &= ~(HIDDEN | DEVELOPMENT_ONLY)` 写入。
+**新版：** C++ 伴生 DLL 全量遍历 `ConCommandRef` / `ConVarRefAbstract`，移除 `FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE`，行为与原版一致。
 
 ### 菜单栏
 
@@ -71,16 +71,17 @@
 ```
 CS2ServerGUICore.dll (xmake 构建，依赖 vendor/s2sdk)
   ├── InstallNetHooks / RemoveNetHooks   — CServerSideClient vtable
-  ├── EnumerateConVars                   — ICvar::FindCommandBase
-  ├── EnumerateCommands                   — ICvar::FindCommandBase
-  ├── UnlockAll                           — 直接写 flags 字段
-  └── EnumerateStringTables               — INetworkStringTableContainer
+  ├── EnumerateConVars                    — 原版同款索引遍历
+  ├── EnumerateCommands                   — 原版同款索引遍历
+  ├── UnlockAllCommands / UnlockAllConVars — 原版同款全量解锁
+  ├── EnumerateStringTables / GetTableStrings — 容器级全量表枚举
+  └── Net message protobuf parsing        — `clc_Move` 等消息内容解析
 
 C# NativeCore (P/Invoke)
   ├── 启动/停止钩子 + 回调委托
   ├── GetConVarsJson / GetCommandsJson
-  ├── UnlockAllConVars
-  └── GetStringTablesJson
+  ├── UnlockCommands / UnlockConVars
+  └── Net hook callback bridge
 ```
 
 ## 构建与部署

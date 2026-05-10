@@ -1,17 +1,17 @@
 # CS2ServerGUI — SwiftlyS2 C# 插件
 
-CS2 服务器调试与开发 GUI 工具，从原版 [Metamod:Source C++ 插件](https://github.com/Source2ZE/CS2ServerGUI) 完整迁移为 **SwiftlyS2 C# 插件** + C++ 伴生 DLL。
+CS2 服务器调试与开发 GUI 工具，从原版 [Metamod:Source C++ 插件](https://github.com/Source2ZE/CS2ServerGUI) 迁移为 **SwiftlyS2 C# 插件** + C++ 伴生 DLL。
 
-## 功能 — 100% 复刻原版
+## 功能
 
 | 面板 | 说明 |
 |---|---|
 | **实体浏览器** | 浏览所有游戏实体，Schema 属性查看（精确偏移量、`[net]` 网络标记、嵌套钻取） |
 | **玩家列表** | 查看所有已连接玩家 — 槽位、UserID、名称、SteamID64、连接状态 |
-| **字符串表** | 查看网络字符串表及其内容（ID 遍历全量枚举） |
+| **字符串表** | 查看网络字符串表及其内容（原生容器级全量枚举） |
 | **导出器** | 导出实体类 / ConVar / Command 为 JSON 或 Markdown（原生 ICvar vtable 遍历） |
 | **事件日志** | 实时网络消息监视（protobuf 内容、`clc_Move` CSGOUserCmdPB 解析、搜索过滤、最多 5000 条） |
-| **操作** | 解锁全部命令/ConVar — 原生 vtable 直写 `FCVAR_HIDDEN \| FCVAR_DEVELOPMENT_ONLY` |
+| **操作** | 解锁全部命令/ConVar — 原生全量遍历并移除 `FCVAR_HIDDEN \| FCVAR_DEVELOPMENTONLY \| FCVAR_DEFENSIVE` |
 
 ## 环境要求
 
@@ -132,9 +132,14 @@ CS2ServerGUI/
 
 零外部运行时依赖。HTTP 服务器完全基于 .NET 内置的 `TcpListener` + `System.Net.WebSockets`。前端采用纯 HTML/CSS/JS 实现，无框架依赖。
 
+## 当前已知差异
+
+- UI 形态从游戏内 Dear ImGui 改为浏览器 Web UI，这是架构级差异，不再提供原版 `gui` 命令弹窗体验。
+- 实体浏览器当前基于 SwiftlyS2 反射属性，而不是原版 `CSchemaSystem` 原始字段遍历；覆盖率已很高，但并不等同于原版的底层 schema walker。
+
 ## 致谢
 
-本项目是原版 **[CS2ServerGUI](https://github.com/Source2ZE/CS2ServerGUI)** 的 SwiftlyS2 C# 完整移植版。原版由 [Source2ZE](https://github.com/Source2ZE) 开发，是基于 Metamod:Source 的 C++ 插件，开创了 Counter-Strike 2 的 ImGui 调试工具集。
+本项目是原版 **[CS2ServerGUI](https://github.com/Source2ZE/CS2ServerGUI)** 的 SwiftlyS2 C# 移植版。原版由 [Source2ZE](https://github.com/Source2ZE) 开发，是基于 Metamod:Source 的 C++ 插件，开创了 Counter-Strike 2 的 ImGui 调试工具集。
 
 ## 许可证
 

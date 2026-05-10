@@ -6,6 +6,8 @@ namespace CS2ServerGUI.Services;
 
 public sealed unsafe class NativeCore : IDisposable
 {
+    private const int JsonBufferSize = 1024 * 1024;
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void NetMsgCallback(int direction, int msgId, IntPtr namePtr, IntPtr dataPtr, int playerId, IntPtr senderNamePtr);
 
@@ -20,6 +22,18 @@ public sealed unsafe class NativeCore : IDisposable
 
     [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
     private static extern int EnumerateAllCommands(IntPtr icvarPtr, IntPtr buffer, int bufferSize);
+
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int UnlockAllCommands(IntPtr icvarPtr);
+
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int UnlockAllConVars(IntPtr icvarPtr);
+
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int EnumerateStringTables(IntPtr containerPtr, IntPtr buffer, int bufferSize);
+
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int GetTableStrings(IntPtr containerPtr, int tableIndex, IntPtr buffer, int bufferSize);
 
     private readonly ISwiftlyCore _core;
     private readonly NetMessageLoggerService _logger;
@@ -58,8 +72,8 @@ public sealed unsafe class NativeCore : IDisposable
         {
             var p = _core.Memory.GetInterfaceByName("VEngineCvar007");
             if (p == null) return null;
-            var buf = Marshal.AllocHGlobal(131072);
-            try { var len = EnumerateAllConVars((IntPtr)p.Value, buf, 131071); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
+            var buf = Marshal.AllocHGlobal(JsonBufferSize);
+            try { var len = EnumerateAllConVars((IntPtr)p.Value, buf, JsonBufferSize - 1); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
             finally { Marshal.FreeHGlobal(buf); }
         }
         catch { return null; }
@@ -71,8 +85,54 @@ public sealed unsafe class NativeCore : IDisposable
         {
             var p = _core.Memory.GetInterfaceByName("VEngineCvar007");
             if (p == null) return null;
-            var buf = Marshal.AllocHGlobal(131072);
-            try { var len = EnumerateAllCommands((IntPtr)p.Value, buf, 131071); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
+            var buf = Marshal.AllocHGlobal(JsonBufferSize);
+            try { var len = EnumerateAllCommands((IntPtr)p.Value, buf, JsonBufferSize - 1); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { return null; }
+    }
+
+    public int? UnlockCommands()
+    {
+        try
+        {
+            var p = _core.Memory.GetInterfaceByName("VEngineCvar007");
+            return p == null ? null : UnlockAllCommands((IntPtr)p.Value);
+        }
+        catch { return null; }
+    }
+
+    public int? UnlockConVars()
+    {
+        try
+        {
+            var p = _core.Memory.GetInterfaceByName("VEngineCvar007");
+            return p == null ? null : UnlockAllConVars((IntPtr)p.Value);
+        }
+        catch { return null; }
+    }
+
+    public string? GetStringTablesJson()
+    {
+        try
+        {
+            var p = _core.Memory.GetInterfaceByName("Source2EngineToServerStringTable001");
+            if (p == null) return null;
+            var buf = Marshal.AllocHGlobal(JsonBufferSize);
+            try { var len = EnumerateStringTables((IntPtr)p.Value, buf, JsonBufferSize - 1); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { return null; }
+    }
+
+    public string? GetTableStringsJson(int tableIndex)
+    {
+        try
+        {
+            var p = _core.Memory.GetInterfaceByName("Source2EngineToServerStringTable001");
+            if (p == null) return null;
+            var buf = Marshal.AllocHGlobal(JsonBufferSize);
+            try { var len = GetTableStrings((IntPtr)p.Value, tableIndex, buf, JsonBufferSize - 1); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
             finally { Marshal.FreeHGlobal(buf); }
         }
         catch { return null; }

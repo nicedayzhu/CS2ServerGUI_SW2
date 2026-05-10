@@ -34,6 +34,7 @@ public sealed class WebServerService : IDisposable
         NetMessageLoggerService netMessageLogger,
         ConVarDumperService conVarDumper,
         UnlockService unlockService,
+        NativeCore nativeCore,
         PluginConfig config)
     {
         _core = core;
@@ -43,7 +44,7 @@ public sealed class WebServerService : IDisposable
         _unlockService = unlockService;
         _config = config;
         _playerService = new PlayerService(core);
-        _stringTableService = new StringTableViewerService(core);
+        _stringTableService = new StringTableViewerService(core, nativeCore);
 
         _netMessageLogger.OnNewEvent += OnNetMessageEvent;
         SetupRoutes();

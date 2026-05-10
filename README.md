@@ -1,17 +1,17 @@
 # CS2ServerGUI — SwiftlyS2 C# Plugin
 
-CS2 server debugging and development GUI tools, fully migrated from the original [Metamod:Source C++ plugin](https://github.com/Source2ZE/CS2ServerGUI) to a **SwiftlyS2 C# plugin** with a C++ companion DLL.
+CS2 server debugging and development GUI tools, migrated from the original [Metamod:Source C++ plugin](https://github.com/Source2ZE/CS2ServerGUI) to a **SwiftlyS2 C# plugin** with a C++ companion DLL.
 
-## Features — 100% Parity with Original
+## Features
 
 | Panel | Description |
 |---|---|
 | **Entity Browser** | Browse all game entities with schema field inspection (precise offsets, `[net]` markers, nested drill-down) |
 | **Player List** | View all connected players — slot, UserID, name, SteamID64, connection state |
-| **String Tables** | Inspect network string tables and their string contents (ID-based full enumeration) |
+| **String Tables** | Inspect network string tables and their string contents (native container-level full enumeration) |
 | **Dumper** | Export entity classes / ConVars / Commands as JSON or Markdown (native ICvar vtable enumeration) |
 | **Event Logger** | Real-time network message monitor with WebSocket push (protobuf content, `clc_Move` CSGOUserCmdPB parsing, search filter, up to 5000 events) |
-| **Actions** | Unlock all commands/convars — directly writes `FCVAR_HIDDEN | FCVAR_DEVELOPMENT_ONLY` flags via native vtable |
+| **Actions** | Unlock all commands/convars — native full iteration removes `FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE` |
 
 ## Requirements
 
@@ -131,6 +131,11 @@ CS2ServerGUI/
 ## Browser Support
 
 Zero external runtime dependencies. The HTTP server is built entirely on .NET built-in `TcpListener` + `System.Net.WebSockets`. Frontend uses vanilla HTML/CSS/JS with no framework dependencies.
+
+## Known Differences
+
+- The UI is now a browser-based Web UI instead of the original in-game Dear ImGui window, so there is no direct `gui` popup command equivalent.
+- The entity browser currently reflects SwiftlyS2 exposed properties rather than using the original low-level `CSchemaSystem` field walker.
 
 ## Credits
 

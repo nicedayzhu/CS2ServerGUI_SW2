@@ -45,7 +45,7 @@ public partial class CS2ServerGUIPlugin : BasePlugin
         _netMessageLogger = new NetMessageLoggerService(Core);
         _nativeCore = new NativeCore(Core, _netMessageLogger);
         _conVarDumper = new ConVarDumperService(Core, _nativeCore);
-        _unlockService = new UnlockService(Core);
+        _unlockService = new UnlockService(Core, _nativeCore);
 
         _nativeCore.Start();
 
@@ -59,6 +59,7 @@ public partial class CS2ServerGUIPlugin : BasePlugin
             _netMessageLogger,
             _conVarDumper,
             _unlockService,
+            _nativeCore,
             Config
         );
 

@@ -1,7 +1,7 @@
 /**
  * CS2ServerGUI Native Companion DLL
  * Provides CServerSideClient vtable hooks with protobuf message content via s2sdk.
- * ICvar/StringTable/Unlock all handled in C# via SwiftlyS2 APIs.
+ * Native also handles full ICvar iteration and original-style unlock-all actions.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
@@ -16,6 +16,7 @@
 #include <tier1/utlstring.h>
 #include <tier1/bitbuf.h>
 #include <icvar.h>
+#include <networkstringtabledefs.h>
 
 // Protobuf for clc_Move
 #include "netmessages.pb.h"
@@ -133,11 +134,13 @@ EXPORT int EnumerateAllConVars(void* icvarPtr, char* buffer, int bufferSize)
 	for (ConVarRefAbstract ref(ConVarRef((uint16)0)); ref.IsValidRef(); ref = ConVarRefAbstract(ConVarRef(ref.GetAccessIndex() + 1)))
 	{
 		if (!first) buffer[off++] = ','; first = false;
-		auto* data = ref.GetConVarData();
-		const char* def = data ? data->DefaultValue() : "";
+		CBufferStringN<512> defaultBuf;
+		ref.GetDefaultAsString(defaultBuf);
+		const char* def = defaultBuf.Get();
+		const char* typeName = ref.TypeTraits() ? ref.TypeTraits()->m_TypeName : "unknown";
 		off += snprintf(buffer + off, bufferSize - off,
-			"{\"name\":\"%s\",\"type\":\"convar\",\"default\":\"%s\",\"flags\":%llu,\"desc\":\"%s\"}",
-			ref.GetName() ? ref.GetName() : "?", def, ref.GetFlags(), ref.GetHelpText() ? ref.GetHelpText() : "");
+			"{\"name\":\"%s\",\"type\":\"%s\",\"default\":\"%s\",\"flags\":%llu,\"desc\":\"%s\"}",
+			ref.GetName() ? ref.GetName() : "?", typeName, def, ref.GetFlags(), ref.GetHelpText() ? ref.GetHelpText() : "");
 		if (off >= bufferSize - 256) break;
 	}
 	off += snprintf(buffer + off, bufferSize - off, "]");
@@ -158,6 +161,81 @@ EXPORT int EnumerateAllCommands(void* icvarPtr, char* buffer, int bufferSize)
 			"{\"name\":\"%s\",\"flags\":%llu,\"desc\":\"%s\"}",
 			ref.GetName() ? ref.GetName() : "?", ref.GetFlags(), ref.GetHelpText() ? ref.GetHelpText() : "");
 		if (off >= bufferSize - 256) break;
+	}
+	off += snprintf(buffer + off, bufferSize - off, "]");
+	return off;
+}
+
+EXPORT int UnlockAllCommands(void* icvarPtr)
+{
+	if (!icvarPtr) return 0;
+	auto* icvar = (ICvar*)icvarPtr;
+	ConCommandData* sentinel = icvar->GetConCommandData(ConCommandRef());
+	constexpr uint64 kFlagsToRemove = FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE;
+	int unlocked = 0;
+	for (ConCommandRef ref = ConCommandRef((uint16)0); ref.GetRawData() != sentinel; ref = ConCommandRef(ref.GetAccessIndex() + 1))
+	{
+		const auto before = ref.GetFlags();
+		ref.RemoveFlags(kFlagsToRemove);
+		if (ref.GetFlags() != before)
+			unlocked++;
+	}
+	return unlocked;
+}
+
+EXPORT int UnlockAllConVars(void* icvarPtr)
+{
+	if (!icvarPtr) return 0;
+	constexpr uint64 kFlagsToRemove = FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE;
+	int unlocked = 0;
+	for (ConVarRefAbstract ref(ConVarRef((uint16)0)); ref.IsValidRef(); ref = ConVarRefAbstract(ConVarRef(ref.GetAccessIndex() + 1)))
+	{
+		const auto before = ref.GetFlags();
+		ref.RemoveFlags(kFlagsToRemove);
+		if (ref.GetFlags() != before)
+			unlocked++;
+	}
+	return unlocked;
+}
+
+// ============ String table full iteration (same as original CS2ServerGUI) ============
+
+EXPORT int EnumerateStringTables(void* containerPtr, char* buffer, int bufferSize)
+{
+	if (!containerPtr || !buffer || bufferSize < 128) return 0;
+	auto* container = (INetworkStringTableContainer*)containerPtr;
+	int off = snprintf(buffer, bufferSize, "[");
+	bool first = true;
+	int numTables = container->GetNumTables();
+	for (int i = 0; i < numTables; i++)
+	{
+		auto* table = container->GetTable(i);
+		if (!table) continue;
+		if (!first) buffer[off++] = ','; first = false;
+		off += snprintf(buffer + off, bufferSize - off,
+			"{\"id\":%d,\"name\":\"%s\",\"numStrings\":%d}",
+			table->GetTableId(), table->GetTableName(), table->GetNumStrings());
+		if (off >= bufferSize - 256) break;
+	}
+	off += snprintf(buffer + off, bufferSize - off, "]");
+	return off;
+}
+
+EXPORT int GetTableStrings(void* containerPtr, int tableIndex, char* buffer, int bufferSize)
+{
+	if (!containerPtr || !buffer || bufferSize < 128) return 0;
+	auto* container = (INetworkStringTableContainer*)containerPtr;
+	auto* table = container->GetTable(tableIndex);
+	if (!table) { snprintf(buffer, bufferSize, "[]"); return 2; }
+	int off = snprintf(buffer, bufferSize, "[");
+	int numStrings = table->GetNumStrings();
+	bool first = true;
+	for (int i = 0; i < numStrings && off < bufferSize - 256; i++)
+	{
+		const char* str = table->GetString(i);
+		if (!str) continue;
+		if (!first) buffer[off++] = ','; first = false;
+		off += snprintf(buffer + off, bufferSize - off, "\"%s\"", str);
 	}
 	off += snprintf(buffer + off, bufferSize - off, "]");
 	return off;

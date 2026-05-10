@@ -1,4 +1,4 @@
-# Migration Record: CS2ServerGUI C++ → SwiftlyS2 C# — Complete
+# Migration Record: CS2ServerGUI C++ → SwiftlyS2 C#
 
 Original project: [Source2ZE/CS2ServerGUI](https://github.com/Source2ZE/CS2ServerGUI)
 
@@ -13,7 +13,7 @@ Original project: [Source2ZE/CS2ServerGUI](https://github.com/Source2ZE/CS2Serve
 | **Hooking** | SourceHook manual DVP hooks | C++ companion DLL vtable hooks → P/Invoke callback to C# |
 | **Deploy** | `csgo/addons/metamod/` | `csgo/addons/swiftlys2/plugins/CS2ServerGUI/` |
 
-## Feature Mapping — All Resolved
+## Feature Mapping
 
 ### Entity Browser
 
@@ -31,7 +31,7 @@ Original project: [Source2ZE/CS2ServerGUI](https://github.com/Source2ZE/CS2Serve
 
 **Original:** `INetworkStringTableContainer::GetTable()`, `GetString()`.
 
-**New:** C++ companion DLL `EnumerateStringTables` — ID-based iteration via vtable `GetTableById`. Full enumeration of all string tables, no hardcoded names.
+**New:** C++ companion DLL `EnumerateStringTables` / `GetTableStrings` — full container-level iteration via `INetworkStringTableContainer::GetNumTables()` / `GetTable()`, matching the original implementation.
 
 ### Dumper (Entity Classes / ConVars / Commands)
 
@@ -52,7 +52,7 @@ Original project: [Source2ZE/CS2ServerGUI](https://github.com/Source2ZE/CS2Serve
 
 **Original:** Iterate `ICvar` via `ConVarRef`, mask out `FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE`.
 
-**New:** C++ companion DLL `UnlockAll` — vtable `FindCommandBase` + direct `flags &= ~(HIDDEN | DEVELOPMENT_ONLY)` write.
+**New:** C++ companion DLL fully iterates `ConCommandRef` / `ConVarRefAbstract` and removes `FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE`, matching the original behavior.
 
 ### Menu Bar
 
@@ -71,16 +71,17 @@ Original project: [Source2ZE/CS2ServerGUI](https://github.com/Source2ZE/CS2Serve
 ```
 CS2ServerGUICore.dll (built with xmake, depends on vendor/s2sdk)
   ├── InstallNetHooks / RemoveNetHooks   — CServerSideClient vtable
-  ├── EnumerateConVars                   — ICvar::FindCommandBase
-  ├── EnumerateCommands                   — ICvar::FindCommandBase
-  ├── UnlockAll                           — Direct flags write
-  └── EnumerateStringTables               — INetworkStringTableContainer
+  ├── EnumerateConVars                    — original-style indexed iteration
+  ├── EnumerateCommands                   — original-style indexed iteration
+  ├── UnlockAllCommands / UnlockAllConVars — original-style unlock-all actions
+  ├── EnumerateStringTables / GetTableStrings — container-level string table enumeration
+  └── Net message protobuf parsing        — `clc_Move` and related payload decoding
 
 C# NativeCore (P/Invoke)
   ├── Start/Stop hooks + callback delegate
   ├── GetConVarsJson / GetCommandsJson
-  ├── UnlockAllConVars
-  └── GetStringTablesJson
+  ├── UnlockCommands / UnlockConVars
+  └── Net hook callback bridge
 ```
 
 ## Build & Deploy
