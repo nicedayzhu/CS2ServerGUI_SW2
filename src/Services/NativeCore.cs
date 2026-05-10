@@ -46,13 +46,7 @@ public sealed unsafe class NativeCore : IDisposable
     private static extern int UnlockAllConVars(IntPtr icvarPtr);
 
     [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int EnumerateStringTables(IntPtr containerPtr, IntPtr buffer, int bufferSize);
-
-    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int GetTableStrings(IntPtr containerPtr, int tableIndex, IntPtr buffer, int bufferSize);
-
-    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int GetEntitySchemaFields(IntPtr entityPtr, IntPtr buffer, int bufferSize);
+    private static extern int GetEntitySchemaFields(IntPtr entityPtr, [MarshalAs(UnmanagedType.LPStr)] string? className, IntPtr schemaSystemPtr, IntPtr buffer, int bufferSize);
 
     private readonly ISwiftlyCore _core;
     private readonly NetMessageLoggerService _logger;
@@ -72,10 +66,24 @@ public sealed unsafe class NativeCore : IDisposable
     {
         try
         {
-            var vt = _core.Memory.GetVTableAddress("engine2", "CServerSideClient");
-            if (vt == null) { _log.LogWarning("CServerSideClient vtable not found"); return false; }
+            // Get the main CServerSideClient vtable (offset 0) — used for SendNetMessage hook
+            var serverSideClientVTable = _core.Memory.GetVTableAddress("engine2", "CServerSideClient");
+            if (serverSideClientVTable == null) { _log.LogWarning("CServerSideClient vtable not found"); return false; }
+
+            // The INetworkMessageProcessingPreFilterCustom vtable is the sub-vtable embedded in CServerSideClient
+            // at RTTI offset 8 (second base class). In the original C++:
+            //   engineModule.FindVirtualTable("CServerSideClient", 8)
+            // In SwiftlyS2, GetVTableAddress("engine2", "CServerSideClient::INetworkMessageProcessingPreFilterCustom")
+            // calls s2binlib_find_vtable_nested_2 which performs the same RTTI scan and returns the exact vtable.
+            var filterVTable = _core.Memory.GetVTableAddress("engine2", "CServerSideClient::INetworkMessageProcessingPreFilterCustom");
+            if (filterVTable == null)
+            {
+                _log.LogError("CServerSideClient::INetworkMessageProcessingPreFilterCustom vtable not found. Net hooks cannot be installed.");
+                return false;
+            }
+
             _cb = OnMessage;
-            _installed = InstallNetHooks(vt.Value, vt.Value, _cb) != 0;
+            _installed = InstallNetHooks(filterVTable.Value, serverSideClientVTable.Value, _cb) != 0;
             _log.LogInformation("Net hooks installed={I}", _installed);
             return _installed;
         }
@@ -131,38 +139,13 @@ public sealed unsafe class NativeCore : IDisposable
         catch { return null; }
     }
 
-    public string? GetStringTablesJson()
+    public string? GetEntitySchemaJson(IntPtr entityPtr, string? className = null)
     {
         try
         {
-            var p = _core.Memory.GetInterfaceByName("Source2EngineToServerStringTable001");
-            if (p == null) return null;
+            var schemaPtr = (IntPtr)(_core.Memory.GetInterfaceByName("SchemaSystem_001") ?? 0);
             var buf = Marshal.AllocHGlobal(JsonBufferSize);
-            try { var len = EnumerateStringTables((IntPtr)p.Value, buf, JsonBufferSize - 1); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
-            finally { Marshal.FreeHGlobal(buf); }
-        }
-        catch { return null; }
-    }
-
-    public string? GetTableStringsJson(int tableIndex)
-    {
-        try
-        {
-            var p = _core.Memory.GetInterfaceByName("Source2EngineToServerStringTable001");
-            if (p == null) return null;
-            var buf = Marshal.AllocHGlobal(JsonBufferSize);
-            try { var len = GetTableStrings((IntPtr)p.Value, tableIndex, buf, JsonBufferSize - 1); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
-            finally { Marshal.FreeHGlobal(buf); }
-        }
-        catch { return null; }
-    }
-
-    public string? GetEntitySchemaJson(IntPtr entityPtr)
-    {
-        try
-        {
-            var buf = Marshal.AllocHGlobal(JsonBufferSize);
-            try { var len = GetEntitySchemaFields(entityPtr, buf, JsonBufferSize - 1); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
+            try { var len = GetEntitySchemaFields(entityPtr, className, schemaPtr, buf, JsonBufferSize - 1); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
             finally { Marshal.FreeHGlobal(buf); }
         }
         catch { return null; }

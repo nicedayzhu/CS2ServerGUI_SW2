@@ -30,17 +30,54 @@ public class EntityBrowserService
                 if (!entity.IsValid) continue;
                 var vtableName = GetClassName(entity);
                 string? dn = null;
-                try { var ep = entity.GetType().GetProperty("Entity"); if (ep != null) { var id = ep.GetValue(entity); if (id != null) { var dp = id.GetType().GetProperty("DesignerName"); if (dp != null) dn = dp.GetValue(id) as string; } } } catch { }
+                uint entityIndex = 0;
+                uint serial = 0;
+                try
+                {
+                    var identity = entity.Entity;
+                    if (identity != null)
+                    {
+                        var dp = identity.GetType().GetProperty("DesignerName");
+                        if (dp != null) dn = dp.GetValue(identity) as string;
+                        // Get Index and SerialNumber from EntityHandle
+                        var handle = identity.EntityHandle;
+                        entityIndex = handle.EntityIndex;
+                        serial = handle.SerialNumber;
+                    }
+                }
+                catch { }
                 var designerName = !string.IsNullOrEmpty(dn) ? dn : vtableName;
                 var addr = (long)entity.Address;
-                result.Add(new EntityInfo { Index = 0, Serial = 0, Handle = $"0x{addr:X}", ClassName = vtableName, DesignerName = designerName, EntityPtr = $"0x{addr:X}" });
+                result.Add(new EntityInfo
+                {
+                    Index = entityIndex,
+                    Serial = serial,
+                    Handle = $"0x{addr:X}",
+                    ClassName = vtableName,
+                    DesignerName = designerName,
+                    EntityPtr = $"0x{addr:X}"
+                });
             }
         }
         catch (Exception ex) { _logger.LogWarning(ex, "Error enumerating entities"); }
         return result;
     }
 
-    public List<SchemaFieldInfo> GetEntityFields(uint listIndex) { return GetEntityFieldsByPtr(""); }
+    public List<SchemaFieldInfo> GetEntityFields(uint listIndex)
+    {
+        // Look up entity by entity system index
+        try
+        {
+            var entity = _core.EntitySystem.GetEntityByIndex(listIndex);
+            if (entity != null && entity.IsValid)
+            {
+                var ptr = $"0x{(long)entity.Address:X}";
+                return GetEntityFieldsByPtr(ptr);
+            }
+        }
+        catch { }
+        return new List<SchemaFieldInfo>();
+    }
 
     public List<SchemaFieldInfo> GetEntityFieldsByPtr(string ptrStr)
     {
@@ -53,7 +90,24 @@ public class EntityBrowserService
                 // Try native schema walker first
                 try
                 {
-                    var nativeJson = _native?.GetEntitySchemaJson((IntPtr)targetAddr);
+                    // Get vtable/class name for schema lookup
+                    string? className = null;
+                    try
+                    {
+                        var snapshot = _core.EntitySystem.GetAllEntities().ToArray();
+                        foreach (var e in snapshot)
+                        {
+                            if (!e.IsValid || (long)e.Address != targetAddr) continue;
+                            className = _core.Memory.GetObjectPtrVtableName(e.Address);
+                            break;
+                        }
+                    }
+                    catch { }
+
+                    var nativeJson = _native?.GetEntitySchemaJson((IntPtr)targetAddr, className);
+                    _logger.LogWarning("Native schema ptr=0x{Ptr:X} class={Class} jsonLen={Len} prefix={Prefix}",
+                        targetAddr, className ?? "(null)", nativeJson?.Length ?? -1,
+                        nativeJson?.Length > 0 ? nativeJson[..Math.Min(80, nativeJson.Length)] : "(empty)");
                     if (!string.IsNullOrEmpty(nativeJson) && nativeJson.Length > 4 && nativeJson != "[]")
                     {
                         using var doc = System.Text.Json.JsonDocument.Parse(nativeJson);
@@ -64,7 +118,7 @@ public class EntityBrowserService
                             return result;
                         }
                     }
-                    _logger.LogDebug("Native schema failed, nativeJson len={Len}", nativeJson?.Length ?? -1);
+                    _logger.LogWarning("Native schema fallback, nativeJson len={Len}", nativeJson?.Length ?? -1);
                 }
                 catch (Exception ex) { _logger.LogWarning(ex, "Native schema walker failed"); }
             }

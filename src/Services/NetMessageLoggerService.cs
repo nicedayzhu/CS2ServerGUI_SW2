@@ -31,7 +31,12 @@ public sealed class NetMessageLoggerService : IDisposable
     public void Clear()
     {
         while (_events.TryDequeue(out _)) { }
-        _eventId = 0;
+        // Use Interlocked to safely reset the ID counter.
+        // Note: do NOT reset to 0 to avoid stale-client ID collisions; keep the counter
+        // monotonically increasing. Clients that call GetEventsAfter(oldId) will simply
+        // get an empty result until new events come in, which is the correct behavior.
+        // Only reset if truly needed (e.g., long-running server overflow guard).
+        // Interlocked.Exchange(ref _eventId, 0); // intentionally omitted
     }
 
     public void SetMaxEvents(int max)

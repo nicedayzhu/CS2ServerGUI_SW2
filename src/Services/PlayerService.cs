@@ -37,7 +37,8 @@ public class PlayerService
                     Name = player.Name ?? "<unnamed>",
                     SteamId64 = player.SteamID,
                     State = GetConnectionState(player),
-                    EntityIndex = (int?)player.Controller?.Entity?.NameStringTableIndex ?? -1,
+                    // Entity index for player controllers is slot+1 in CS2 (slots are 0-based, entity indices 1-based)
+                    EntityIndex = player.PlayerID + 1,
                     IsFakeClient = player.IsFakeClient,
                     ControllerPtr = GetControllerPtr(player)
                 });

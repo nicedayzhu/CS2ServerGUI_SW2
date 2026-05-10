@@ -44,7 +44,7 @@ public sealed class WebServerService : IDisposable
         _unlockService = unlockService;
         _config = config;
         _playerService = new PlayerService(core);
-        _stringTableService = new StringTableViewerService(core, nativeCore);
+        _stringTableService = new StringTableViewerService(core);
 
         _netMessageLogger.OnNewEvent += OnNetMessageEvent;
         SetupRoutes();
@@ -62,6 +62,7 @@ public sealed class WebServerService : IDisposable
             : _config.BindAddress == "localhost"
                 ? "127.0.0.1"
                 : _config.BindAddress), _config.Port);
+        _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         _listener.Start();
 
         _ = Task.Run(() => AcceptLoop(_cts.Token));
@@ -208,8 +209,8 @@ public sealed class WebServerService : IDisposable
         if (path == "/" || string.IsNullOrEmpty(path)) path = "/index.html";
         var filePath = Path.GetFullPath(Path.Combine(_wwwrootPath, path.TrimStart('/')));
 
-        // Security: ensure path is within wwwroot
-        if (!filePath.StartsWith(_wwwrootPath))
+        // Security: ensure path is within wwwroot (case-insensitive on Windows)
+        if (!filePath.StartsWith(_wwwrootPath, StringComparison.OrdinalIgnoreCase))
         {
             await SendNotFound(stream, token);
             return;

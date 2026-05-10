@@ -41,13 +41,27 @@ public partial class CS2ServerGUIPlugin : BasePlugin
 
         Logger.LogInformation("CS2ServerGUI loading... (hotReload={HotReload})", hotReload);
 
+        if (!Config.WelcomeSeen)
+        {
+            Logger.LogWarning("=======================================================");
+            Logger.LogWarning("CS2ServerGUI: This plugin is a DEBUG/DEVELOPMENT tool.");
+            Logger.LogWarning("Do NOT use it on production or public-facing servers.");
+            Logger.LogWarning("=======================================================");
+            Config.WelcomeSeen = true;
+            SaveConfig();
+        }
+
         _netMessageLogger = new NetMessageLoggerService(Core);
         _nativeCore = new NativeCore(Core, _netMessageLogger);
         _entityBrowser = new EntityBrowserService(Core, _nativeCore);
         _conVarDumper = new ConVarDumperService(Core, _nativeCore);
         _unlockService = new UnlockService(Core, _nativeCore);
 
-        // Vtable hooks disabled; event logger shows game activity via SwiftlyS2 events
+        // Attempt to install native vtable hooks for real net message capture
+        var hookInstalled = _nativeCore.Start();
+        if (!hookInstalled)
+            Logger.LogInformation("Native net hooks not installed (CS2ServerGUICore.dll not present or vtable not found); event logger will show SwiftlyS2 framework events only.");
+
         _conVarDumper.StartListening();
 
         Core.Event.OnClientConnected += (@event) =>
@@ -58,6 +72,7 @@ public partial class CS2ServerGUIPlugin : BasePlugin
             _netMessageLogger!.LogIncomingMessage("player_disconnect", "slot=" + @event.PlayerId, @event.PlayerId, "");
 
         Core.Event.OnMapLoad += (@event) => { CurrentMapName = @event.MapName; };
+        Core.Event.OnMapUnload += (_) => { CurrentMapName = null; };
 
         _webServer = new WebServerService(
             Core,
@@ -89,6 +104,12 @@ public partial class CS2ServerGUIPlugin : BasePlugin
         {
             _netMessageLogger?.Clear();
             ctx.Reply("Event log cleared.");
+        });
+
+        // Equivalent to the original "gui" command — prints the web UI URL
+        Core.Command.RegisterCommand("cs2gui_open", ctx =>
+        {
+            ctx.Reply($"CS2ServerGUI web UI: http://{Config.BindAddress}:{Config.Port}");
         });
     }
 
@@ -126,6 +147,20 @@ public partial class CS2ServerGUIPlugin : BasePlugin
         {
             Logger.LogWarning(ex, "Failed to load config, using defaults");
             Config = new PluginConfig();
+        }
+    }
+
+    private void SaveConfig()
+    {
+        try
+        {
+            var configPath = Path.Combine(Core.PluginPath, "config.jsonc");
+            var json = JsonSerializer.Serialize(Config, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(configPath, json);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed to save config");
         }
     }
 }

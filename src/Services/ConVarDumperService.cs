@@ -82,11 +82,35 @@ public class ConVarDumperService
             {
                 using var doc = JsonDocument.Parse(nativeJson);
                 foreach (var item in doc.RootElement.EnumerateArray())
-                    result.Add(new ConVarInfo { Name = item.GetProperty("name").GetString() ?? "", Type = item.GetProperty("type").GetString() ?? "", DefaultValue = item.GetProperty("default").GetString() ?? "", Flags = FormatFromRaw(item.GetProperty("flags").GetUInt64()), Description = item.GetProperty("desc").GetString() ?? "" });
+                {
+                    // Native DLL uses "description" (not "desc") and "flagsRaw" (uint64) + "flags" (string)
+                    // We prefer flagsRaw for our own formatting; fall back to "flags" string if only that is present.
+                    var name = item.GetProperty("name").GetString() ?? "";
+                    var type = item.TryGetProperty("type", out var tp) ? tp.GetString() ?? "" : "";
+                    var defaultValue = item.TryGetProperty("default", out var dv) ? dv.GetString() ?? "" : "";
+                    var description = "";
+                    if (item.TryGetProperty("description", out var desc)) description = desc.GetString() ?? "";
+                    else if (item.TryGetProperty("desc", out var desc2)) description = desc2.GetString() ?? "";
+
+                    string flagsStr;
+                    if (item.TryGetProperty("flagsRaw", out var flagsRaw) && flagsRaw.ValueKind == JsonValueKind.Number)
+                        flagsStr = FormatFromRaw(flagsRaw.GetUInt64());
+                    else if (item.TryGetProperty("flags", out var flagsProp))
+                    {
+                        if (flagsProp.ValueKind == JsonValueKind.Number)
+                            flagsStr = FormatFromRaw(flagsProp.GetUInt64());
+                        else
+                            flagsStr = flagsProp.GetString() ?? "";
+                    }
+                    else
+                        flagsStr = "";
+
+                    result.Add(new ConVarInfo { Name = name, Type = type, DefaultValue = defaultValue, Flags = flagsStr, Description = description });
+                }
                 result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
                 return result;
             }
-            catch { }
+            catch (Exception ex) { _log.LogWarning(ex, "Failed to parse native convar JSON"); }
         }
 
         // Fallback: event-accumulated list
@@ -105,11 +129,38 @@ public class ConVarDumperService
             {
                 using var doc = JsonDocument.Parse(nativeJson);
                 foreach (var item in doc.RootElement.EnumerateArray())
-                    result.Add(new ConCommandInfo { Name = item.GetProperty("name").GetString() ?? "", Flags = FormatFromRaw(item.GetProperty("flags").GetUInt64()), Description = item.GetProperty("desc").GetString() ?? "" });
+                {
+                    var name = item.GetProperty("name").GetString() ?? "";
+                    var description = "";
+                    if (item.TryGetProperty("description", out var desc)) description = desc.GetString() ?? "";
+                    else if (item.TryGetProperty("desc", out var desc2)) description = desc2.GetString() ?? "";
+
+                    string flagsStr;
+                    if (item.TryGetProperty("flagsRaw", out var flagsRaw) && flagsRaw.ValueKind == JsonValueKind.Number)
+                        flagsStr = FormatFromRaw(flagsRaw.GetUInt64());
+                    else if (item.TryGetProperty("flags", out var flagsProp))
+                    {
+                        if (flagsProp.ValueKind == JsonValueKind.Number)
+                            flagsStr = FormatFromRaw(flagsProp.GetUInt64());
+                        else
+                            flagsStr = flagsProp.GetString() ?? "";
+                    }
+                    else
+                        flagsStr = "";
+
+                    result.Add(new ConCommandInfo { Name = name, Flags = flagsStr, Description = description });
+                }
                 result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
                 return result;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // Dump the region around the error for diagnosis
+                var pos = 91091;
+                var start = Math.Max(0, pos - 60);
+                var end = Math.Min(nativeJson.Length, pos + 60);
+                _log.LogWarning(ex, "Failed to parse native command JSON (context: [{Context}])", nativeJson[start..end]);
+            }
         }
         var list = _commands.Values.ToList();
         list.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));

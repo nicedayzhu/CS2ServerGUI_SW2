@@ -37,20 +37,39 @@ static inline void* PeekPtr(const void* p) { void* v = 0; memcpy(&v, p, sizeof(v
 static inline const char* PeekStr(const void* p) { return (const char*)PeekPtr(p); }
 
 // Simple string buffer for JSON building (avoids all CUtlString/CBufferString linking)
-struct StrBuf { char* buf; int cap; int len; };
+struct StrBuf { char* buf; int cap; int len; bool overflow; };
 static void BufAdd(StrBuf& b, const char* s, int n) {
-	int c = n; if (b.len + c >= b.cap) c = b.cap - b.len - 1;
-	if (c > 0) { memcpy(b.buf + b.len, s, c); b.len += c; b.buf[b.len] = 0; }
+	if (b.overflow) return;
+	if (b.len + n >= b.cap) { b.overflow = true; return; }
+	memcpy(b.buf + b.len, s, n); b.len += n; b.buf[b.len] = 0;
 }
 static void BufFmt(StrBuf& b, const char* fmt, ...) {
+	if (b.overflow) return;
 	va_list args; va_start(args, fmt);
 	int n = vsnprintf(b.buf + b.len, b.cap - b.len, fmt, args);
 	va_end(args);
-	if (n > 0) { b.len += (n < b.cap - b.len ? n : b.cap - b.len - 1); b.buf[b.len] = 0; }
+	if (n <= 0) return;
+	if (n >= b.cap - b.len) { b.overflow = true; return; }
+	b.len += n; b.buf[b.len] = 0;
 }
 static void BufJsonStr(StrBuf& b, const char* s) {
 	if (!s) { BufAdd(b, "null", 4); return; }
-	for (; *s; s++) { if (*s == '"' || *s == '\\') BufAdd(b, "\\", 1); BufAdd(b, s, 1); }
+	// Escape all bytes: ASCII control chars and non-ASCII bytes get \uXXXX.
+	// This avoids any codepage ambiguity - raw bytes >= 0x80 are never safe
+	// to pass through directly since their value depends on encoding context.
+	for (; *s; s++) {
+		unsigned char c = (unsigned char)*s;
+		if      (c == '"')  { BufAdd(b, "\\\"", 2); }
+		else if (c == '\\') { BufAdd(b, "\\\\", 2); }
+		else if (c == '\n') { BufAdd(b, "\\n",  2); }
+		else if (c == '\r') { BufAdd(b, "\\r",  2); }
+		else if (c == '\t') { BufAdd(b, "\\t",  2); }
+		else if (c < 0x20 || c >= 0x80) {
+			char esc[7]; snprintf(esc, sizeof(esc), "\\u%04x", c);
+			BufAdd(b, esc, 6);
+		}
+		else { BufAdd(b, s, 1); }
+	}
 }
 
 extern "C" {
@@ -72,7 +91,8 @@ static bool Hook_FilterMessage(void* pThis, void* pMsg, void* pNetChan)
 
 	strncpy(nameBuf, info->m_pBinding->GetName(), 127);
 
-	if (msgId == 17) {
+	// clc_Move = 21 (from CLC_Messages enum in netmessages.pb.h)
+	if (msgId == 21) {
 		auto* msg = pData->ToPB<CCLCMsg_Move>();
 		if (msg && msg->has_data()) {
 			CSGOUserCmdPB userCmd;
@@ -83,9 +103,19 @@ static bool Hook_FilterMessage(void* pThis, void* pMsg, void* pNetChan)
 		snprintf(dataBuf, 4095, "[msgId=%d]", msgId);
 	}
 
+	// Retrieve the sender's player name from INetworkMessageProcessingPreFilterCustom::m_Name.
+	// pThis IS the INetworkMessageProcessingPreFilterCustom sub-object pointer.
+	// Layout (Windows): pad1[0x40]=64 bytes, then INetChannel* m_NetChannel@80, ..., CUtlString m_Name@216
+	// CUtlString stores its buffer as a char* at offset 0, so PeekStr(pThis+216) = name string.
+	// Source: SwiftlyS2 serversideclient.h INetworkMessageProcessingPreFilterCustom definition.
 	char senderBuf[128] = {};
-	void* namePtr = *(void**)((uint8_t*)pNetChan + 64);
-	if (namePtr) strncpy(senderBuf, (const char*)namePtr, 127);
+	{
+		auto* sub = (uint8_t*)pThis;
+		// CUtlString m_Name is at offset 216 (Windows). CUtlString::m_pString is the first member (char*).
+		const char* name = *(const char**)(sub + 216);
+		if (name && (uintptr_t)name > 0x10000) // basic sanity: valid pointer range
+			strncpy(senderBuf, name, 127);
+	}
 
 	if (g_callback) g_callback(0, msgId, nameBuf, dataBuf, 0, senderBuf);
 	auto orig = (bool(*)(void*,void*,void*))g_filterHook.original;
@@ -150,17 +180,29 @@ struct RawConCommandRef { uint16 idx; int pad; };
 typedef void* (*ICvar_GetConVarData_t)(void* icvar, RawConVarRef ref);
 typedef void* (*ICvar_GetConCommandData_t)(void* icvar, RawConCommandRef ref);
 
-// ConVarData layout (offsets from s2sdk)
-// 0x00: m_pszName, 0x08: m_pszHelpString, 0x10: m_nFlags, then type-specific data
-// For simplicity, get name/help/flags via virtual method equivalents
+// ConVarData layout (from tier1/convar.h, 64-bit, all pointers are 8 bytes):
+// +0x00: const char* m_pszName
+// +0x08: CVValue_t*  m_defaultValue
+// +0x10: CVValue_t*  m_minValue
+// +0x18: CVValue_t*  m_maxValue
+// +0x20: const char* m_pszHelpString
+// +0x28: EConVarType m_eVarType   (int, 4 bytes)
+// +0x2A: short       m_Version    (2 bytes)
+// +0x2C: unsigned    m_iTimesChanged (4 bytes)
+// +0x30: uint64      m_nFlags
+//
+// ConCommandData layout (from tier1/convar.h):
+// +0x00: const char* m_pszName
+// +0x08: const char* m_pszHelpString
+// +0x10: uint64      m_nFlags
 
 EXPORT int EnumerateAllConVars(void* icvarPtr, char* buffer, int bufferSize)
 {
 	if (!icvarPtr||!buffer||bufferSize<128) return 0;
 	auto** vt = *(void***)icvarPtr;
-	auto getData = (ICvar_GetConVarData_t)vt[35]; // GetConVarData idx
+	auto getData = (ICvar_GetConVarData_t)vt[43]; // GetConVarData idx (IAppSystem=11 + ICvar method #32)
 
-	StrBuf sb = { buffer, bufferSize, 0 };
+	StrBuf sb = { buffer, bufferSize, 0, false };
 	BufAdd(sb, "[", 1);
 	bool first = true;
 	for (uint16 i = 0; i < 65535; i++)
@@ -169,19 +211,24 @@ EXPORT int EnumerateAllConVars(void* icvarPtr, char* buffer, int bufferSize)
 		void* data = getData(icvarPtr, ref);
 		if (!data) break; // sentinel
 
-		const char* name = PeekStr(data);
-		const char* desc = PeekStr((uint8_t*)data + 8);
-		uint64 flags = *(uint64*)((uint8_t*)data + 0x10);
-		int type = *(int*)((uint8_t*)data + 0x20); // m_eVarType (after m_nFlags + padding)
+		const char* name = PeekStr(data);                        // +0x00 m_pszName
+		const char* desc = PeekStr((uint8_t*)data + 0x20);       // +0x20 m_pszHelpString
+		uint64 flags = *(uint64*)((uint8_t*)data + 0x30);        // +0x30 m_nFlags
+		int type = *(int*)((uint8_t*)data + 0x28);               // +0x28 m_eVarType
 
 		// Type name from type enum
 		const char* typeName = "?";
 		switch (type) { case 0: typeName="bool"; break; case 1: typeName="int16"; break; case 2: typeName="uint16"; break; case 3: typeName="int32"; break; case 4: typeName="uint32"; break; case 5: typeName="int64"; break; case 6: typeName="uint64"; break; case 7: typeName="float32"; break; case 8: typeName="float64"; break; case 9: typeName="string"; break; case 10: typeName="color"; break; case 11: typeName="vector2"; break; case 12: typeName="vector3"; break; case 13: typeName="vector4"; break; case 14: typeName="qangle"; break; default: break; }
 
+		int checkpoint = sb.len;
 		if (!first) BufAdd(sb, ",", 1); first = false;
-		BufFmt(sb, "{\"name\":\"%s\",\"type\":\"%s\",\"default\":\"\",\"flags\":%llu,\"desc\":\"%s\"}",
-			name ? name : "?", typeName, flags, desc ? desc : "");
-		if (sb.len >= sb.cap - 256) break;
+		BufAdd(sb, "{\"name\":\"", 9); BufJsonStr(sb, name ? name : "?");
+		BufAdd(sb, "\",\"type\":\"", 10); BufAdd(sb, typeName, (int)strlen(typeName));
+		BufFmt(sb, "\",\"default\":\"\",\"flags\":%llu,\"desc\":\"", flags);
+		BufJsonStr(sb, desc ? desc : "");
+		BufAdd(sb, "\"}", 2);
+		// If we ran out of space mid-entry, roll back and stop
+		if (sb.overflow) { sb.len = checkpoint; sb.overflow = false; break; }
 	}
 	BufAdd(sb, "]", 1);
 	return sb.len;
@@ -191,13 +238,13 @@ EXPORT int EnumerateAllCommands(void* icvarPtr, char* buffer, int bufferSize)
 {
 	if (!icvarPtr||!buffer||bufferSize<128) return 0;
 	auto** vt = *(void***)icvarPtr;
-	auto getCmdData = (ICvar_GetConCommandData_t)vt[39]; // GetConCommandData idx
+	auto getCmdData = (ICvar_GetConCommandData_t)vt[46]; // GetConCommandData idx (IAppSystem=11 + ICvar method #35)
 
 	// Get sentinel
 	RawConCommandRef sentinelRef = { 0xFFFF, 0 };
 	void* sentinel = getCmdData(icvarPtr, sentinelRef);
 
-	StrBuf sb = { buffer, bufferSize, 0 };
+	StrBuf sb = { buffer, bufferSize, 0, false };
 	BufAdd(sb, "[", 1);
 	bool first = true;
 	for (uint16 i = 0; i < 65535; i++)
@@ -211,10 +258,13 @@ EXPORT int EnumerateAllCommands(void* icvarPtr, char* buffer, int bufferSize)
 		const char* desc = PeekStr((uint8_t*)data + 8);
 		uint64 flags = *(uint64*)((uint8_t*)data + 0x10);
 
+		int checkpoint = sb.len;
 		if (!first) BufAdd(sb, ",", 1); first = false;
-		BufFmt(sb, "{\"name\":\"%s\",\"flags\":%llu,\"desc\":\"%s\"}",
-			name ? name : "?", flags, desc ? desc : "");
-		if (sb.len >= sb.cap - 256) break;
+		BufAdd(sb, "{\"name\":\"", 9); BufJsonStr(sb, name ? name : "?");
+		BufFmt(sb, "\",\"flags\":%llu,\"desc\":\"", flags);
+		BufJsonStr(sb, desc ? desc : "");
+		BufAdd(sb, "\"}", 2);
+		if (sb.overflow) { sb.len = checkpoint; sb.overflow = false; break; }
 	}
 	BufAdd(sb, "]", 1);
 	return sb.len;
@@ -225,7 +275,7 @@ EXPORT int UnlockAllCommands(void* icvarPtr)
 	if (!icvarPtr) return 0;
 	constexpr uint64 kMask = (1ULL << 4) | (1ULL << 1) | (1ULL << 32); // HIDDEN|DEVONLY|DEFENSIVE
 	auto** vt = *(void***)icvarPtr;
-	auto getCmdData = (ICvar_GetConCommandData_t)vt[39];
+	auto getCmdData = (ICvar_GetConCommandData_t)vt[46];
 	RawConCommandRef sentinelRef = { 0xFFFF, 0 };
 	void* sentinel = getCmdData(icvarPtr, sentinelRef);
 	int unlocked = 0;
@@ -233,7 +283,7 @@ EXPORT int UnlockAllCommands(void* icvarPtr)
 		RawConCommandRef ref = { i, 0 };
 		void* data = getCmdData(icvarPtr, ref);
 		if (!data || data == sentinel || (uintptr_t)data < 0x10000) break;
-		uint64& flags = *(uint64*)((uint8_t*)data + 0x10);
+		uint64& flags = *(uint64*)((uint8_t*)data + 0x10); // ConCommandData: m_nFlags at +0x10
 		uint64 before = flags;
 		flags &= ~kMask;
 		if (flags != before) unlocked++;
@@ -246,13 +296,13 @@ EXPORT int UnlockAllConVars(void* icvarPtr)
 	if (!icvarPtr) return 0;
 	constexpr uint64 kMask = (1ULL << 4) | (1ULL << 1) | (1ULL << 32);
 	auto** vt = *(void***)icvarPtr;
-	auto getData = (ICvar_GetConVarData_t)vt[35];
+	auto getData = (ICvar_GetConVarData_t)vt[43];
 	int unlocked = 0;
 	for (uint16 i = 0; i < 65535; i++) {
 		RawConVarRef ref = { i };
 		void* data = getData(icvarPtr, ref);
 		if (!data) break;
-		uint64& flags = *(uint64*)((uint8_t*)data + 0x10);
+		uint64& flags = *(uint64*)((uint8_t*)data + 0x30); // ConVarData: m_nFlags at +0x30
 		uint64 before = flags;
 		flags &= ~kMask;
 		if (flags != before) unlocked++;
@@ -261,16 +311,55 @@ EXPORT int UnlockAllConVars(void* icvarPtr)
 }
 
 // ============ String table full iteration ============
+// INetworkStringTableContainer inherits IAppSystem (11 virtuals: dtor + 10 methods).
+// INetworkStringTableContainer own vtable layout (0-indexed, after IAppSystem):
+//   [0]  = dtor (virtual ~INetworkStringTableContainer)
+//   [1]  = IAppSystem::Connect
+//   [2]  = IAppSystem::Disconnect
+//   [3]  = IAppSystem::QueryInterface
+//   [4]  = IAppSystem::Init
+//   [5]  = IAppSystem::Shutdown
+//   [6]  = IAppSystem::PreShutdown
+//   [7]  = IAppSystem::GetDependencies
+//   [8]  = IAppSystem::GetTier
+//   [9]  = IAppSystem::Reconnect
+//   [10] = IAppSystem::IsSingleton
+//   [11] = IAppSystem::GetBuildType
+//   [12] = INetworkStringTableContainer::~INetworkStringTableContainer (second dtor slot on MSVC)
+//   [13] = CreateStringTable
+//   [14] = RemoveAllTables
+//   [15] = FindTable
+//   [16] = GetTable       <-- was incorrectly vt[10]
+//   [17] = GetNumTables   <-- was incorrectly vt[11]
+//
+// INetworkStringTable vtable layout (0-indexed):
+//   [0]  = ~INetworkStringTable (dtor)
+//   [1]  = GetTableName
+//   [2]  = GetTableId
+//   [3]  = GetNumStrings
+//   [4]  = SetTick
+//   [5]  = GetTick
+//   [6]  = ChangedBetweenTicks
+//   [7]  = AddString
+//   [8]  = GetString      <-- was incorrectly tv[3]
+//   [9]  = SetStringUserData
+//   [10] = GetStringUserData
+//   [11] = FindStringIndex
+//
+// NOTE: These functions are kept for completeness but the C# layer uses Core.StringTable
+// API directly (which calls SwiftlyS2's own INetworkStringTable bindings) and no longer
+// routes through this native DLL for StringTable enumeration.
 EXPORT int EnumerateStringTables(void* containerPtr, char* buffer, int bufferSize)
 {
 	if (!containerPtr || !buffer || bufferSize < 128) return 0;
 	auto** vt = *(void***)containerPtr;
 	typedef void* (*GetTable_t)(void*, int);
 	typedef int (*GetNumTables_t)(void*);
-	auto getTable = (GetTable_t)vt[10];   // INetworkStringTableContainer::GetTable
-	auto numTables = (GetNumTables_t)vt[11] ? ((GetNumTables_t)vt[11])(containerPtr) : 0;
+	auto getTable = (GetTable_t)vt[16];    // INetworkStringTableContainer::GetTable (corrected from 10)
+	auto getNum   = (GetNumTables_t)vt[17]; // INetworkStringTableContainer::GetNumTables (corrected from 11)
+	int numTables = getNum ? getNum(containerPtr) : 0;
 
-	StrBuf sb = { buffer, bufferSize, 0 };
+	StrBuf sb = { buffer, bufferSize, 0, false };
 	BufAdd(sb, "[", 1);
 	bool first = true;
 	for (int i = 0; i < numTables; i++) {
@@ -280,13 +369,15 @@ EXPORT int EnumerateStringTables(void* containerPtr, char* buffer, int bufferSiz
 		typedef int (*GetId_t)(void*);
 		typedef const char* (*GetName_t)(void*);
 		typedef int (*GetCount_t)(void*);
-		int id = ((GetId_t)tv[1])(table);
-		const char* name = ((GetName_t)tv[0])(table);
-		int count = ((GetCount_t)tv[2])(table);
+		const char* name = ((GetName_t)tv[1])(table);   // GetTableName
+		int id           = ((GetId_t)  tv[2])(table);   // GetTableId
+		int count        = ((GetCount_t)tv[3])(table);  // GetNumStrings
 
+		int checkpoint = sb.len;
 		if (!first) BufAdd(sb, ",", 1); first = false;
-		BufFmt(sb, "{\"id\":%d,\"name\":\"%s\",\"numStrings\":%d}", id, name ? name : "?", count);
-		if (sb.len >= sb.cap - 128) break;
+		BufFmt(sb, "{\"id\":%d,\"name\":\"", id); BufJsonStr(sb, name ? name : "?");
+		BufFmt(sb, "\",\"numStrings\":%d}", count);
+		if (sb.overflow) { sb.len = checkpoint; sb.overflow = false; break; }
 	}
 	BufAdd(sb, "]", 1);
 	return sb.len;
@@ -297,24 +388,26 @@ EXPORT int GetTableStrings(void* containerPtr, int tableIndex, char* buffer, int
 	if (!containerPtr || !buffer || bufferSize < 128) { snprintf(buffer, bufferSize, "[]"); return 2; }
 	auto** vt = *(void***)containerPtr;
 	typedef void* (*GetTable_t)(void*, int);
-	auto getTable = (GetTable_t)vt[10];
+	auto getTable = (GetTable_t)vt[16]; // corrected from 10
 	void* table = getTable(containerPtr, tableIndex);
 	if (!table) { snprintf(buffer, bufferSize, "[]"); return 2; }
 
 	auto** tv = *(void***)table;
 	typedef const char* (*GetStr_t)(void*, int);
 	typedef int (*GetCount_t)(void*);
-	auto getStr = (GetStr_t)tv[3];
-	int count = ((GetCount_t)tv[2])(table);
+	auto getStr = (GetStr_t)tv[8];          // GetString (corrected from 3; was calling SetTick!)
+	int count   = ((GetCount_t)tv[3])(table); // GetNumStrings
 
-	StrBuf sb = { buffer, bufferSize, 0 };
+	StrBuf sb = { buffer, bufferSize, 0, false };
 	BufAdd(sb, "[", 1);
 	bool first = true;
-	for (int i = 0; i < count && sb.len < sb.cap - 256; i++) {
+	for (int i = 0; i < count; i++) {
 		const char* s = getStr(table, i);
 		if (!s) continue;
+		int checkpoint = sb.len;
 		if (!first) BufAdd(sb, ",", 1); first = false;
 		BufAdd(sb, "\"", 1); BufJsonStr(sb, s); BufAdd(sb, "\"", 1);
+		if (sb.overflow) { sb.len = checkpoint; sb.overflow = false; break; }
 	}
 	BufAdd(sb, "]", 1);
 	return sb.len;
@@ -374,17 +467,22 @@ static const char* FormatAtomic(void* addr, CSchemaType_Atomic* pType, char* tmp
 	if (!strcmp(name, "bool")) { snprintf(tmp, tmpSize, "%s", PeekI32(addr) ? "true" : "false"); return tmp; }
 	// CEntityIndex: wraps an int
 	if (!strcmp(name, "CEntityIndex")) { snprintf(tmp, tmpSize, "#%d", PeekI32(addr)); return tmp; }
-	// CEntityHandle: has GetEntryIndex inline, but we can read raw
+	// CEntityHandle: single uint32 m_Index at offset 0, encodes entry index in low 14 bits
+	// and serial number in high 18 bits. Report the full raw value.
 	if (!strcmp(name, "CEntityHandle")) {
-		unsigned entry = PeekU32((uint8*)addr + 4); snprintf(tmp, tmpSize, "#%u", entry); return tmp;
+		unsigned raw = PeekU32(addr); // m_Index is at +0, NOT +4
+		snprintf(tmp, tmpSize, "#%u (entry=%u serial=%u)", raw, raw & 0x3FFF, raw >> 14);
+		return tmp;
 	}
 	// CUtlStringToken: first member is uint32 hash
 	if (!strcmp(name, "CUtlStringToken")) { snprintf(tmp, tmpSize, "hash=%u", PeekU32(addr)); return tmp; }
 	// CNetworkedQuantizedFloat: first member is float value
 	if (!strcmp(name, "CNetworkedQuantizedFloat")) { snprintf(tmp, tmpSize, "%f", (double)PeekF32(addr)); return tmp; }
-	// CHandle: similar to CEntityHandle
+	// CHandle: same layout as CEntityHandle — single uint32 m_Index at offset 0
 	if (!strcmp(name, "CHandle")) {
-		unsigned entry = PeekU32((uint8*)addr + 4); snprintf(tmp, tmpSize, "#%u", entry); return tmp;
+		unsigned raw = PeekU32(addr); // m_Index at +0
+		snprintf(tmp, tmpSize, "#%u (entry=%u serial=%u)", raw, raw & 0x3FFF, raw >> 14);
+		return tmp;
 	}
 
 	snprintf(tmp, tmpSize, "?(%s)", name);
@@ -464,11 +562,41 @@ static void FormatFieldValue(void* addr, CSchemaType* pType, bool* isNested, cha
 	}
 }
 
+// Forward declarations for mutual recursion
+static void DumpSchemaRecurse(void* pEntity, CSchemaClassInfo* pSchema, StrBuf& out, int depth);
+
+// Helper: dump schema fields for a given type (handles DECLARED_CLASS + base classes)
+static void DumpSchemaForType(void* addr, CSchemaType* pType, StrBuf& out, int depth) {
+	if (!pType || out.overflow) return;
+	if (pType->m_eTypeCategory == SCHEMA_TYPE_DECLARED_CLASS) {
+		auto* dc = (CSchemaType_DeclaredClass*)pType;
+		if (dc->m_pClassInfo) {
+			DumpSchemaRecurse(addr, dc->m_pClassInfo, out, depth);
+			for (int b = 0; b < dc->m_pClassInfo->m_nBaseClassCount; b++)
+				DumpSchemaRecurse(addr, dc->m_pClassInfo->m_pBaseClasses[b].m_pClass, out, depth);
+		}
+	}
+}
+
+// Helper: write children array for a nested element, or [] if not nested
+static void DumpElementChildren(void* elem, CSchemaType* pType, bool isNested, StrBuf& out, int depth) {
+	if (!isNested || depth >= 4) {
+		BufAdd(out, "[]", 2);
+		return;
+	}
+	BufAdd(out, "[", 1);
+	int kidsBefore = out.len;
+	DumpSchemaForType(elem, pType, out, depth);
+	if (out.len == kidsBefore) BufAdd(out, "]", 1);
+	else { if (out.buf[out.len - 1] == ',') out.len--; BufAdd(out, "]", 1); }
+}
+
 static void DumpSchemaRecurse(void* pEntity, CSchemaClassInfo* pSchema, StrBuf& out, int depth) {
-	if (!pEntity || !pSchema || depth > 4 || out.len >= out.cap - 512) return;
+	if (!pEntity || !pSchema || depth > 4) return;
 
 	for (int i = 0; i < pSchema->m_nFieldCount; i++) {
-		if (out.len >= out.cap - 256) break;
+		if (out.overflow) break; // stop if already full from a previous entry
+
 		auto& field = pSchema->m_pFields[i];
 		void* fieldPtr = (uint8*)pEntity + field.m_nSingleInheritanceOffset;
 		auto* pType = field.m_pType;
@@ -479,9 +607,15 @@ static void DumpSchemaRecurse(void* pEntity, CSchemaClassInfo* pSchema, StrBuf& 
 		bool isNested = false;
 		FormatFieldValue(fieldPtr, pType, &isNested, valueStr, sizeof(valueStr));
 
-		BufFmt(out, "{\"name\":\"%s\",\"type\":\"%s\",\"offset\":%d,\"value\":\"", field.m_pszName, typeName, field.m_nSingleInheritanceOffset);
+		int checkpoint = out.len;
+
+		BufAdd(out, "{\"name\":\"", 9); BufJsonStr(out, field.m_pszName);
+		BufAdd(out, "\",\"type\":\"", 10); BufJsonStr(out, typeName);
+		BufFmt(out, "\",\"offset\":%d,\"value\":\"", field.m_nSingleInheritanceOffset);
 		BufJsonStr(out, valueStr);
-		BufAdd(out, "\",\"children\":", 12);
+		BufAdd(out, "\",\"children\":", 13);
+
+		if (out.overflow) { out.len = checkpoint; out.overflow = false; break; }
 
 		if (isNested && depth < 4) {
 			BufAdd(out, "[", 1);
@@ -490,34 +624,41 @@ static void DumpSchemaRecurse(void* pEntity, CSchemaClassInfo* pSchema, StrBuf& 
 			auto atom = pType->m_eAtomicCategory;
 
 			if (cat == SCHEMA_TYPE_DECLARED_CLASS) {
-				auto* dc = (CSchemaType_DeclaredClass*)pType;
-				if (dc->m_pClassInfo) {
-					DumpSchemaRecurse(fieldPtr, dc->m_pClassInfo, out, depth + 1);
-					for (int b = 0; b < dc->m_pClassInfo->m_nBaseClassCount; b++)
-						DumpSchemaRecurse(fieldPtr, dc->m_pClassInfo->m_pBaseClasses[b].m_pClass, out, depth + 1);
-				}
+				DumpSchemaForType(fieldPtr, pType, out, depth + 1);
 			} else if (cat == SCHEMA_TYPE_ATOMIC && atom == SCHEMA_ATOMIC_COLLECTION_OF_T) {
 				auto* col = (CSchemaType_Atomic_CollectionOfT*)pType;
 				int count = (int)(intptr_t)col->m_pfnManipulator(SCHEMA_COLLECTION_MANIPULATOR_ACTION_GET_COUNT, fieldPtr, 0, 0);
-				for (int ei = 0; ei < count && ei < 50 && out.len < out.cap - 256; ei++) {
+				for (int ei = 0; ei < count && ei < 50; ei++) {
+					if (out.overflow) break;
 					void* elem = (void*)col->m_pfnManipulator(SCHEMA_COLLECTION_MANIPULATOR_ACTION_GET_ELEMENT_CONST, fieldPtr, ei, 0);
 					char ev[256] = {}, en[16]; snprintf(en, 16, "[%d]", ei);
 					bool nest = false;
+					int ckpt2 = out.len;
 					FormatFieldValue(elem, col->m_pTemplateType, &nest, ev, sizeof(ev));
-					BufFmt(out, "{\"name\":\"%s\",\"type\":\"elem\",\"offset\":0,\"value\":\"", en);
+					BufAdd(out, "{\"name\":\"", 9); BufJsonStr(out, en);
+					BufAdd(out, "\",\"type\":\"elem\",\"offset\":0,\"value\":\"", 35);
 					BufJsonStr(out, ev);
-					BufAdd(out, "\",\"children\":[]},", 17);
+					BufAdd(out, "\",\"children\":", 13);
+					DumpElementChildren(elem, col->m_pTemplateType, nest, out, depth + 1);
+					BufAdd(out, "},", 2);
+					if (out.overflow) { out.len = ckpt2; out.overflow = false; break; }
 				}
 			} else if (cat == SCHEMA_TYPE_FIXED_ARRAY) {
 				auto* fa = (CSchemaType_FixedArray*)pType;
-				for (int ei = 0; ei < fa->m_nElementCount && ei < 50 && out.len < out.cap - 256; ei++) {
+				for (int ei = 0; ei < fa->m_nElementCount && ei < 50; ei++) {
+					if (out.overflow) break;
 					void* elem = (uint8*)fieldPtr + fa->m_nElementSize * ei;
 					char ev[256] = {}, en[16]; snprintf(en, 16, "[%d]", ei);
 					bool nest = false;
+					int ckpt2 = out.len;
 					FormatFieldValue(elem, fa->m_pElementType, &nest, ev, sizeof(ev));
-					BufFmt(out, "{\"name\":\"%s\",\"type\":\"elem\",\"offset\":%d,\"value\":\"", en, (int)(fa->m_nElementSize * ei));
+					BufAdd(out, "{\"name\":\"", 9); BufJsonStr(out, en);
+					BufFmt(out, "\",\"type\":\"elem\",\"offset\":%d,\"value\":\"", (int)(fa->m_nElementSize * ei));
 					BufJsonStr(out, ev);
-					BufAdd(out, "\",\"children\":[]},", 17);
+					BufAdd(out, "\",\"children\":", 13);
+					DumpElementChildren(elem, fa->m_pElementType, nest, out, depth + 1);
+					BufAdd(out, "},", 2);
+					if (out.overflow) { out.len = ckpt2; out.overflow = false; break; }
 				}
 			}
 			if (out.len == kidsBefore) BufAdd(out, "]", 1);
@@ -526,23 +667,42 @@ static void DumpSchemaRecurse(void* pEntity, CSchemaClassInfo* pSchema, StrBuf& 
 			BufAdd(out, "[]", 2);
 		}
 		BufAdd(out, "},", 2);
+
+		if (out.overflow) { out.len = checkpoint; out.overflow = false; break; }
 	}
 
 	for (int i = 0; i < pSchema->m_nBaseClassCount; i++)
 		DumpSchemaRecurse(pEntity, pSchema->m_pBaseClasses[i].m_pClass, out, depth);
 }
 
-EXPORT int GetEntitySchemaFields(void* entityPtr, char* buffer, int bufferSize)
+EXPORT int GetEntitySchemaFields(void* entityPtr, const char* className, void* schemaSystemPtr, char* buffer, int bufferSize)
 {
 	if (!entityPtr || !buffer || bufferSize < 256) return 0;
-	auto* entity = (CEntityInstance*)entityPtr;
-	auto schemaPtr = entity->Schema_DynamicBinding();
-	auto* pSchema = schemaPtr.Get();
+
+	CSchemaClassInfo* pSchema = nullptr;
+
+	// Primary: use the SchemaSystem pointer provided by the caller (obtained via SwiftlyS2 GetInterfaceByName)
+	if (className && className[0] && schemaSystemPtr)
+	{
+		auto* pSchemaSystem = (ISchemaSystem*)schemaSystemPtr;
+		auto* scope = pSchemaSystem->FindTypeScopeForModule("server.dll");
+		if (scope)
+			pSchema = scope->FindDeclaredClass(className).Get();
+	}
+
+	// Fallback: try Schema_DynamicBinding vtable call directly on entity
+	if (!pSchema)
+	{
+		auto* entity = (CEntityInstance*)entityPtr;
+		auto schemaPtr = entity->Schema_DynamicBinding();
+		pSchema = schemaPtr.Get();
+	}
+
 	if (!pSchema) { int n = snprintf(buffer, bufferSize, "[]"); return n; }
 
-	StrBuf sb = { buffer, bufferSize, 0 };
+	StrBuf sb = { buffer, bufferSize, 0, false };
 	BufAdd(sb, "[", 1);
-	DumpSchemaRecurse(entity, pSchema, sb, 0);
+	DumpSchemaRecurse(entityPtr, pSchema, sb, 0);
 	if (sb.len > 1 && sb.buf[sb.len - 1] == ',') sb.len--;
 	BufAdd(sb, "]", 1);
 	return sb.len;
