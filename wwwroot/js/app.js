@@ -8,6 +8,7 @@ let selectedEntityPtr = null;
 let selectedEventData = null;
 let eventFilter = 'all';
 let entityFilterText = '';
+let eventSearchText = '';
 let refreshTimer = null;
 
 // --- Init ---
@@ -15,6 +16,7 @@ function init() {
   setupMenuBar();
   setupPanels();
   setupActions();
+  setupEventSearch();
   fetchAll();
   connectWebSocket();
   refreshTimer = setInterval(fetchAll, 2000);
@@ -33,6 +35,16 @@ function setupMenuBar() {
 }
 
 // --- Panel Toggle ---
+function setupEventSearch() {
+  const filter = document.getElementById('event-filter');
+  if (filter) {
+    filter.addEventListener('input', () => {
+      eventSearchText = filter.value.toLowerCase();
+      renderEventLog();
+    });
+  }
+}
+
 function setupPanels() {
   // Entity filter
   const filter = document.getElementById('entity-filter');
@@ -381,6 +393,10 @@ function renderEventLog() {
   let filtered = events;
   if (eventFilter === 'incoming') filtered = events.filter(e => e.direction === 'incoming');
   else if (eventFilter === 'outgoing') filtered = events.filter(e => e.direction === 'outgoing');
+  if (eventSearchText) filtered = filtered.filter(e => 
+    (e.name || '').toLowerCase().includes(eventSearchText) ||
+    (e.data || '').toLowerCase().includes(eventSearchText) ||
+    (e.senderName || '').toLowerCase().includes(eventSearchText));
 
   let html = '';
   for (const e of filtered) {

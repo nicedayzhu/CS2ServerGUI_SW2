@@ -34,13 +34,26 @@ static bool g_hooksInstalled = false;
 static bool Hook_FilterMessage(void* pThis, void* pMsg, void* pNetChan)
 {
 	int msgId = *(int*)((uint8_t*)pMsg + 16);
-	// Try to read client name from the pre-filter interface at offset 64
+	int msgSize = *(int*)((uint8_t*)pMsg + 20); // approximate size field
+	char buf[64] = {};
+	snprintf(buf, sizeof(buf), "[size=%d]", msgSize > 0 ? msgSize : 0);
 	char senderBuf[128] = {};
 	void* clientNamePtr = *(void**)((uint8_t*)pNetChan + 64);
 	if (clientNamePtr) strncpy(senderBuf, (const char*)clientNamePtr, 127);
-	if (g_callback) g_callback(0, msgId, "", "", 0, senderBuf);
+	if (g_callback) g_callback(0, msgId, "", buf, 0, senderBuf);
 	auto orig = (bool(*)(void*,void*,void*))g_filterHook.original;
 	return orig ? orig(pThis, pMsg, pNetChan) : true;
+}
+
+static bool Hook_SendNetMessage(void* pThis, void* pMsg, int bufType)
+{
+	int msgId = *(int*)((uint8_t*)pMsg + 16);
+	int msgSize = *(int*)((uint8_t*)pMsg + 20);
+	char buf[64] = {};
+	snprintf(buf, sizeof(buf), "[size=%d]", msgSize > 0 ? msgSize : 0);
+	if (g_callback) g_callback(1, msgId, "", buf, 0, "");
+	auto orig = (bool(*)(void*,void*,int))g_sendHook.original;
+	return orig ? orig(pThis, pMsg, bufType) : true;
 }
 
 static bool Hook_SendNetMessage(void* pThis, void* pMsg, int bufType)

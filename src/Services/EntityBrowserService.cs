@@ -72,6 +72,20 @@ public class EntityBrowserService
         var result = new List<SchemaFieldInfo>();
         try
         {
+            // Build offset map from Impl static fields
+            var offsetMap = new Dictionary<string, int>();
+            try
+            {
+                foreach (var f in entity.GetType().GetFields(BindingFlags.NonPublic | BindingFlags.Static))
+                {
+                    if (!f.Name.EndsWith("Offset")) continue;
+                    var val = f.GetValue(null) as nint?;
+                    if (val.HasValue)
+                        offsetMap[f.Name.Replace("_", "").Replace("Offset", "")] = (int)val.Value;
+                }
+            }
+            catch { }
+
             var entityType = entity.GetType();
             if (entityType.Name.EndsWith("Impl")) entityType = entityType.GetInterfaces().FirstOrDefault(i => !i.Name.EndsWith("Impl") && !i.Name.StartsWith("I")) ?? entityType;
             var props = entityType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
@@ -83,7 +97,7 @@ public class EntityBrowserService
                     var value = prop.GetValue(entity);
                     var typeName = SimplifyType(prop.PropertyType);
                     var valueStr = FormatValue(value);
-                    int offset = EstimateOffset(entity, prop);
+                    int offset = offsetMap.TryGetValue(prop.Name, out var o) ? o : EstimateOffset(entity, prop);
                     var field = new SchemaFieldInfo { Name = prop.Name, Type = typeName, Value = valueStr, Offset = offset, IsNetworked = false };
                     if (value != null && depth < 3 && !IsLeafType(prop.PropertyType))
                     {
