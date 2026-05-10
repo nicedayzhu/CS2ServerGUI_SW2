@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
@@ -7,6 +8,21 @@ namespace CS2ServerGUI.Services;
 public sealed unsafe class NativeCore : IDisposable
 {
     private const int JsonBufferSize = 1024 * 1024;
+    private static string? _pluginPath;
+
+    static NativeCore()
+    {
+        NativeLibrary.SetDllImportResolver(Assembly.GetExecutingAssembly(), (name, asm, path) =>
+        {
+            if (name == "CS2ServerGUICore" && _pluginPath != null)
+            {
+                var full = Path.Combine(_pluginPath, "CS2ServerGUICore.dll");
+                if (File.Exists(full))
+                    return NativeLibrary.Load(full);
+            }
+            return IntPtr.Zero;
+        });
+    }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void NetMsgCallback(int direction, int msgId, IntPtr namePtr, IntPtr dataPtr, int playerId, IntPtr senderNamePtr);
@@ -44,12 +60,12 @@ public sealed unsafe class NativeCore : IDisposable
     private bool _installed;
     private NetMsgCallback? _cb;
 
-    static NativeCore() { }
-
     public NativeCore(ISwiftlyCore core, NetMessageLoggerService logger)
     {
         _core = core; _logger = logger;
         _log = core.LoggerFactory.CreateLogger("CS2ServerGUI.NativeCore");
+        _pluginPath = core.PluginPath;
+        _log.LogInformation("Native DLL search path: {Path}", _pluginPath);
     }
 
     public bool Start()
