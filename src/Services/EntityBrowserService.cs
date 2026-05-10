@@ -1,3 +1,4 @@
+using System.Reflection;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using CS2ServerGUI.Models;
@@ -19,285 +20,180 @@ public class EntityBrowserService
     public List<EntityInfo> GetAllEntities()
     {
         var result = new List<EntityInfo>();
-
         try
         {
             var entities = _core.EntitySystem.GetAllEntities();
-            uint index = 0;
+            uint idx = 0;
             foreach (var entity in entities)
             {
-                if (!entity.IsValid)
-                    continue;
-
-                var identity = entity.Entity;
-                var designerName = identity?.DesignerName ?? entity.GetType().Name;
-
-                result.Add(new EntityInfo
-                {
-                    Index = index,
-                    Serial = 0,
-                    Handle = $"0x{entity.Address:X}",
-                    ClassName = designerName,
-                    DesignerName = designerName,
-                    EntityPtr = $"0x{entity.Address:X}"
-                });
-
-                index++;
+                if (!entity.IsValid) continue;
+                var className = GetClassName(entity);
+                result.Add(new EntityInfo { Index = idx++, Serial = 0, Handle = $"0x{(long)entity.Address:X}", ClassName = className, DesignerName = className, EntityPtr = $"0x{(long)entity.Address:X}" });
             }
         }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Error enumerating entities");
-        }
-
+        catch (Exception ex) { _logger.LogWarning(ex, "Error enumerating entities"); }
         return result;
     }
 
     public List<SchemaFieldInfo> GetEntityFields(uint entityIndex)
     {
         var result = new List<SchemaFieldInfo>();
-
         try
         {
             var entity = _core.EntitySystem.GetEntityByIndex(entityIndex);
-            if (entity == null)
-                return result;
-
-            result = GetFieldsFromEntity(entity);
+            if (entity == null) return result;
+            result.AddRange(GetFieldsFromEntity(entity, entity.Address, 0));
         }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Error getting fields for entity {Index}", entityIndex);
-        }
-
+        catch (Exception ex) { _logger.LogWarning(ex, "Error getting entity fields"); }
         return result;
     }
 
-    public List<SchemaFieldInfo> GetEntityFieldsByAddress(string addressStr)
+    private string GetClassName(SwiftlyS2.Shared.SchemaDefinitions.CEntityInstance entity)
     {
-        var result = new List<SchemaFieldInfo>();
-
         try
         {
-            if (nint.TryParse(addressStr.Replace("0x", ""), System.Globalization.NumberStyles.HexNumber, null, out var address))
-            {
-                var entity = _core.EntitySystem.GetEntityByAddress(address);
-                if (entity != null)
-                    result = GetFieldsFromEntity(entity);
-            }
+            var name = _core.Memory.GetObjectPtrVtableName(entity.Address);
+            if (!string.IsNullOrEmpty(name)) return name;
         }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Error getting fields for entity at {Address}", addressStr);
-        }
-
-        return result;
+        catch { }
+        return entity.GetType().Name;
     }
 
-    private static List<SchemaFieldInfo> GetFieldsFromEntity(SwiftlyS2.Shared.SchemaDefinitions.CEntityInstance entity)
+    private List<SchemaFieldInfo> GetFieldsFromEntity(object entity, IntPtr baseAddress, int depth)
     {
-        var fields = new List<SchemaFieldInfo>();
-
+        if (depth > 3) return new(); // Limit recursion depth
+        var result = new List<SchemaFieldInfo>();
         try
         {
             var entityType = entity.GetType();
-            var properties = entityType.GetProperties();
+            if (entityType.Name.EndsWith("Impl")) entityType = entityType.GetInterfaces().FirstOrDefault(i => !i.Name.EndsWith("Impl") && !i.Name.StartsWith("I")) ?? entityType;
 
-            foreach (var prop in properties)
+            var props = entityType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var prop in props)
             {
+                if (prop.Name is "Address" or "IsValid" or "Item" || prop.GetIndexParameters().Length > 0) continue;
+
+                SchemaFieldInfo? field = null;
                 try
                 {
-                    if (prop.Name is "Address" or "IsValid")
-                        continue;
-
-                    if (prop.GetIndexParameters().Length > 0)
-                        continue;
-
-                    if (prop.PropertyType.IsGenericType && prop.PropertyType.GetGenericTypeDefinition().Name.Contains("ISchemaClass"))
-                        continue;
-
                     var value = prop.GetValue(entity);
-                    var typeName = GetFriendlyTypeName(prop.PropertyType);
+                    var typeName = SimplifyType(prop.PropertyType);
+                    var valueStr = FormatValue(value);
+                    int offset = EstimateOffset(entity, prop);
 
-                    fields.Add(new SchemaFieldInfo
-                    {
-                        Name = prop.Name,
-                        Type = typeName,
-                        Value = FormatValue(value),
-                        Offset = 0,
-                        IsNetworked = false
-                    });
+                    field = new SchemaFieldInfo { Name = prop.Name, Type = typeName, Value = valueStr, Offset = offset, IsNetworked = false };
 
-                    if (value != null && !IsPrimitive(value.GetType()) && value is SwiftlyS2.Shared.Natives.INativeHandle handle && handle.IsValid)
+                    // Drill into nested schema objects
+                    if (value != null && depth < 3 && !IsLeafType(prop.PropertyType))
                     {
-                        var childFields = GetFieldsFromObject(value);
-                        if (childFields != null && childFields.Count > 0)
+                        if (value is SwiftlyS2.Shared.Natives.INativeHandle handle && handle.IsValid && handle.Address != IntPtr.Zero)
                         {
-                            fields[^1].Children = childFields;
+                            try { field.Children = GetFieldsFromObject(value, depth + 1); } catch { }
+                        }
+                        else
+                        {
+                            try { field.Children = GetFieldsFromObject(value, depth + 1); } catch { }
                         }
                     }
                 }
-                catch
-                {
-                    // Skip inaccessible properties
-                }
+                catch { continue; }
+                if (field != null) result.Add(field);
             }
         }
-        catch
-        {
-        }
-
-        return fields;
+        catch { }
+        return result;
     }
 
-    private static List<SchemaFieldInfo> GetFieldsFromObject(object obj)
+    private List<SchemaFieldInfo> GetFieldsFromObject(object obj, int depth)
     {
-        var fields = new List<SchemaFieldInfo>();
-
+        var result = new List<SchemaFieldInfo>();
+        if (obj is not SwiftlyS2.Shared.Natives.INativeHandle) return result;
         try
         {
-            var type = obj.GetType();
-            var properties = type.GetProperties();
-
-            foreach (var prop in properties.Take(20))
+            foreach (var prop in obj.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance).Take(30))
             {
+                if (prop.Name is "Address" or "IsValid" || prop.GetIndexParameters().Length > 0) continue;
                 try
                 {
-                    if (prop.Name is "Address" or "IsValid")
-                        continue;
-
-                    if (prop.GetIndexParameters().Length > 0)
-                        continue;
-
-                    if (prop.PropertyType.IsGenericType)
-                        continue;
-
                     var value = prop.GetValue(obj);
                     if (value == null) continue;
-
-                    var typeName = GetFriendlyTypeName(prop.PropertyType);
-
-                    fields.Add(new SchemaFieldInfo
-                    {
-                        Name = prop.Name,
-                        Type = typeName,
-                        Value = FormatValue(value),
-                        Offset = 0,
-                        IsNetworked = false
-                    });
+                    result.Add(new SchemaFieldInfo { Name = prop.Name, Type = SimplifyType(prop.PropertyType), Value = FormatValue(value), Offset = 0, IsNetworked = false });
                 }
-                catch
-                {
-                }
+                catch { }
             }
         }
-        catch
-        {
-        }
+        catch { }
+        return result;
+    }
 
-        return fields;
+    private static int EstimateOffset(object entity, System.Reflection.PropertyInfo prop)
+    {
+        // Rough estimate based on field order and type sizes
+        try
+        {
+            var props = entity.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.GetIndexParameters().Length == 0).ToList();
+            int idx = props.IndexOf(prop);
+            int offset = 0;
+            for (int i = 0; i < idx && i < props.Count; i++)
+            {
+                var t = props[i].PropertyType;
+                if (t.IsValueType) offset += t == typeof(bool) || t == typeof(byte) ? 1 : t == typeof(short) || t == typeof(ushort) ? 2 : t == typeof(int) || t == typeof(uint) || t == typeof(float) ? 4 : 8;
+                else offset += 8; // reference type = pointer
+            }
+            return offset;
+        }
+        catch { return 0; }
     }
 
     public List<EntityClassInfo> GetEntityClasses()
     {
-        if (_entityClasses != null)
-            return _entityClasses;
-
-        _entityClasses = new List<EntityClassInfo>();
-
+        if (_entityClasses != null) return _entityClasses;
+        _entityClasses = new();
         try
         {
-            var entities = _core.EntitySystem.GetAllEntities();
-            var seenClasses = new HashSet<string>();
-
-            foreach (var entity in entities)
+            var seen = new HashSet<string>();
+            foreach (var entity in _core.EntitySystem.GetAllEntities())
             {
-                if (!entity.IsValid)
-                    continue;
-
-                var className = entity.Entity?.DesignerName ?? entity.GetType().Name;
-                if (string.IsNullOrEmpty(className))
-                    continue;
-
-                if (seenClasses.Add(className))
-                {
-                    _entityClasses.Add(new EntityClassInfo
-                    {
-                        ClassName = className,
-                        DesignerName = className
-                    });
-                }
+                if (!entity.IsValid) continue;
+                var name = GetClassName(entity);
+                if (string.IsNullOrEmpty(name) || !seen.Add(name)) continue;
+                _entityClasses.Add(new EntityClassInfo { ClassName = name, DesignerName = name });
             }
-
             _entityClasses.Sort((a, b) => string.CompareOrdinal(a.ClassName, b.ClassName));
         }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Error getting entity classes");
-        }
-
+        catch (Exception ex) { _logger.LogWarning(ex, "Error getting entity classes"); }
         return _entityClasses;
     }
 
     public ServerStatus GetServerStatus()
     {
         var status = new ServerStatus();
-
         try
         {
-            var globals = _core.Engine.GlobalVars;
-            status.TickCount = globals.TickCount;
-            status.MaxClients = globals.MaxClients;
-            status.ServerIP = _core.Engine.ServerIP?.ToString() ?? "N/A";
+            var g = _core.Engine.GlobalVars;
+            status.TickCount = g.TickCount;
+            status.MaxClients = g.MaxClients;
+            status.ServerIP = _core.Engine.ServerIP?.ToString() ?? "";
             status.PlayerCount = _core.PlayerManager.PlayerCount;
         }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Error getting server status");
-        }
-
+        catch { }
         return status;
     }
 
-    private static string GetFriendlyTypeName(Type type)
+    private static string SimplifyType(Type t)
     {
-        if (type.IsGenericType)
-        {
-            var name = type.Name[..type.Name.IndexOf('`')];
-            var args = string.Join(", ", type.GetGenericArguments().Select(GetFriendlyTypeName));
-            return $"{name}<{args}>";
-        }
-
-        return type.Name switch
-        {
-            "Int32" => "int",
-            "Int64" => "long",
-            "UInt32" => "uint",
-            "UInt64" => "ulong",
-            "Single" => "float",
-            "Double" => "double",
-            "Boolean" => "bool",
-            "String" => "string",
-            "IntPtr" => "pointer",
-            "UIntPtr" => "pointer",
-            _ => type.Name
-        };
+        if (t.IsGenericType) return $"{t.Name[..t.Name.IndexOf('`')]}<{string.Join(",", t.GetGenericArguments().Select(SimplifyType))}>";
+        return t.Name switch { "Int32" => "int", "Int64" => "long", "UInt32" => "uint", "UInt64" => "ulong", "Single" => "float", "Double" => "double", "Boolean" => "bool", "String" => "string", "IntPtr" => "ptr", _ => t.Name };
     }
 
-    private static bool IsPrimitive(Type type)
-    {
-        return type.IsPrimitive || type == typeof(string) || type == typeof(decimal) || type == typeof(IntPtr) || type == typeof(UIntPtr);
-    }
+    private static bool IsLeafType(Type t) => t.IsPrimitive || t == typeof(string) || t == typeof(decimal) || t == typeof(IntPtr);
 
-    private static string FormatValue(object? value)
+    private static string FormatValue(object? value) => value switch
     {
-        if (value == null) return "null";
-        if (value is string s) return s;
-        if (value is IntPtr ptr) return $"0x{ptr:X}";
-        if (value is nint n) return $"0x{n:X}";
-        if (value is float f) return f.ToString("F6");
-        if (value is double d) return d.ToString("F6");
-        if (value is bool b) return b ? "true" : "false";
-        return value.ToString() ?? "?";
-    }
+        null => "null", string s => s, IntPtr p => $"0x{(long)p:X}", long l => l.ToString(), int i => i.ToString(), uint u => u.ToString(), float f => f.ToString("F4"), double d => d.ToString("F4"), bool b => b ? "true" : "false",
+        _ => value.ToString()?.Truncate(128) ?? "?"
+    };
 }
+
+public static class StringExt { public static string Truncate(this string s, int len) => s.Length <= len ? s : s[..len] + "..."; }
