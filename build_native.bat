@@ -10,6 +10,7 @@ REM ============================================================
 set "PROJECT_DIR=%~dp0native"
 set "OUTPUT=%PROJECT_DIR%\build\windows\x64\release\CS2ServerGUICore.dll"
 set "DEPLOY=%~dp0build\publish\CS2ServerGUI\CS2ServerGUICore.dll"
+set "XMAKE=C:\Program Files\xmake\xmake.exe"
 
 echo ============================================================
 echo   CS2ServerGUI Native DLL
@@ -18,13 +19,13 @@ echo ============================================================
 if /i "%~1"=="--clean" (
     echo Cleaning...
     cd /d "%PROJECT_DIR%"
-    xmake f -c -y >nul 2>&1
+    "%XMAKE%" f -c -y >nul 2>&1
 )
 
 echo Building...
 cd /d "%PROJECT_DIR%"
-xmake f -c -y >nul 2>&1
-xmake build
+"%XMAKE%" f -c -y >nul 2>&1
+"%XMAKE%" build
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] Build failed
     exit /b 1
