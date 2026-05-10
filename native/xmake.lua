@@ -5,24 +5,23 @@ target("CS2ServerGUICore")
     set_runtimes("MT")
     set_symbols("debug")
     add_defines("COMPILER_MSVC", "COMPILER_MSVC64", "WIN32", "WINDOWS")
+    local SDK_PATH = "../vendor/s2sdk"
     add_includedirs({
-        "F:/cs2dev/swiftlys2/vendor/s2sdk",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/public",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/public/tier0",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/public/tier1",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/public/networksystem",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/public/engine",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/public/mathlib",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/public/appframework",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/thirdparty/protobuf-3.21.8/src",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/common",
+        SDK_PATH,
+        SDK_PATH .. "/public",
+        SDK_PATH .. "/public/tier0",
+        SDK_PATH .. "/public/tier1",
+        SDK_PATH .. "/public/networksystem",
+        SDK_PATH .. "/public/engine",
+        SDK_PATH .. "/public/mathlib",
+        SDK_PATH .. "/thirdparty/protobuf-3.21.8/src",
     })
     add_linkdirs({
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/lib/public/win64",
+        SDK_PATH .. "/lib/public/win64",
     })
     add_links({
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/lib/public/win64/2015/libprotobuf.lib",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/lib/public/win64/tier0.lib",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/lib/public/win64/tier1.lib",
-        "F:/cs2dev/swiftlys2/vendor/s2sdk/lib/public/win64/interfaces.lib",
+        SDK_PATH .. "/lib/public/win64/2015/libprotobuf.lib",
+        SDK_PATH .. "/lib/public/win64/tier0.lib",
+        SDK_PATH .. "/lib/public/win64/tier1.lib",
+        SDK_PATH .. "/lib/public/win64/interfaces.lib",
     })

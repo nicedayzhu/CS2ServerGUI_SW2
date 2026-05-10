@@ -21,6 +21,10 @@
         "xmake build",
         "xmake build",
         "xmake build",
+        "xmake build",
+        "xmake f -c -y",
+        "xmake f -c -y",
+        "xmake f -c -y",
         "xmake build"
     }
 }
