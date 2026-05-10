@@ -19,22 +19,35 @@ CS2 服务器调试与开发 GUI 工具，从原版 [Metamod:Source C++ 插件](
 - .NET 10.0 运行时（SwiftlyS2 已内置）
 - Git 子模块支持（`vendor/s2sdk`）
 
-## 安装
+**构建环境（开发/自定义修改时需要）：**
+
+- .NET 10.0 SDK
+- [xmake](https://xmake.io) 3.0+（用于编译 native 伴生 DLL）
+- Visual Studio 2022/2026（含 MSVC v143+ 工具链，CMake 组件也需安装供 protobuf 使用）
+
+## 安装（从源码构建）
 
 ```powershell
 # 1. 克隆含子模块
 git clone --recursive <仓库地址>
 cd CS2ServerGUI_Plugin
 
-# 2. 构建原生伴生 DLL
-build_native.bat
+# 2. 一键构建 + 部署（需要先编辑 build_and_deploy.bat 里的 CS2_SERVER_PATH）
+build_and_deploy.bat
+```
 
-# 3. 构建并发布插件
-dotnet publish -c Release
+`build_and_deploy.bat` 会自动：
+1. `dotnet restore` 还原 C# 依赖
+2. `dotnet publish` 编译并发布插件
+3. 复制到 `CS2_SERVER_PATH\game\csgo\addons\swiftlys2\plugins\CS2ServerGUI\`
 
-# 4. 部署到服务器
-#    将 build/publish/CS2ServerGUI/ 复制到:
-#    <CS2 根目录>/game/csgo/addons/swiftlys2/plugins/CS2ServerGUI/
+如果你修改了 native C++ 代码（`native/src/core.cpp`），需先运行 `build_native.bat` 重新编译伴生 DLL，再运行 `build_and_deploy.bat --no-build` 只做部署。
+
+```powershell
+# 手动分步构建
+build_native.bat                        # 编译 native DLL
+dotnet publish -c Release               # 编译并发布插件
+# 手动复制 build/publish/CS2ServerGUI/ 到插件目录
 ```
 
 ## 配置
@@ -44,18 +57,25 @@ dotnet publish -c Release
 ```jsonc
 {
   "Port": 27777,
-  "BindAddress": "localhost",
+  "BindAddress": "0.0.0.0",
   "Token": "",
   "WelcomeSeen": false
 }
 ```
 
+| 字段 | 说明 |
+|---|---|
+| `Port` | Web 服务端口 |
+| `BindAddress` | 监听地址：`localhost` 仅本机，`0.0.0.0` 允许局域网访问 |
+| `Token` | 访问密码，空字符串则不校验。设了之后只能通过 `http://IP:27777/?token=你的密码` 访问 |
+
 ## 使用方法
 
 1. 启动已加载 SwiftlyS2 的 CS2 服务器
 2. 浏览器打开 `http://localhost:27777`
-3. 使用 **Tools** 菜单切换各面板
-4. 使用 **Actions** 菜单解锁命令/ConVar
+3. 如果配置了 Token，加 `?token=你的密码`
+4. 使用 **Tools** 菜单切换各面板
+5. 使用 **Actions** 菜单解锁命令/ConVar
 
 ### 控制台命令
 

@@ -17,24 +17,37 @@ CS2 server debugging and development GUI tools, migrated from the original [Meta
 
 - CS2 dedicated server with [SwiftlyS2](https://github.com/swiftly-solution/swiftlys2) framework installed
 - .NET 10.0 runtime (bundled with SwiftlyS2)
-- Git LFS / submodule support (for `vendor/s2sdk`)
+- Git submodule support (for `vendor/s2sdk`)
 
-## Installation
+**Build tools (needed for development / custom modifications):**
+
+- .NET 10.0 SDK
+- [xmake](https://xmake.io) 3.0+ (for compiling the native companion DLL)
+- Visual Studio 2022/2026 with MSVC v143+ toolchain (CMake component also required for protobuf)
+
+## Installation (build from source)
 
 ```powershell
 # 1. Clone with submodules
 git clone --recursive <repo>
 cd CS2ServerGUI_Plugin
 
-# 2. Build native companion DLL
-build_native.bat
+# 2. One-click build + deploy (edit CS2_SERVER_PATH in build_and_deploy.bat first)
+build_and_deploy.bat
+```
 
-# 3. Build & publish plugin
-dotnet publish -c Release
+`build_and_deploy.bat` will automatically:
+1. `dotnet restore` restore C# dependencies
+2. `dotnet publish` compile and publish the plugin
+3. Copy to `CS2_SERVER_PATH\game\csgo\addons\swiftlys2\plugins\CS2ServerGUI\`
 
-# 4. Deploy to server
-#    Copy build/publish/CS2ServerGUI/ to:
-#    <CS2_ROOT>/game/csgo/addons/swiftlys2/plugins/CS2ServerGUI/
+If you modify native C++ code (`native/src/core.cpp`), run `build_native.bat` first to recompile the companion DLL, then `build_and_deploy.bat --no-build` for deployment only.
+
+```powershell
+# Manual step-by-step build
+build_native.bat                        # compile native DLL
+dotnet publish -c Release               # compile & publish plugin
+# Manually copy build/publish/CS2ServerGUI/ to the plugin directory
 ```
 
 ## Configuration
@@ -44,18 +57,25 @@ Edit `config.jsonc` in the plugin directory:
 ```jsonc
 {
   "Port": 27777,
-  "BindAddress": "localhost",
+  "BindAddress": "0.0.0.0",
   "Token": "",
   "WelcomeSeen": false
 }
 ```
 
+| Field | Description |
+|---|---|
+| `Port` | Web server port |
+| `BindAddress` | Bind address: `localhost` for local-only, `0.0.0.0` to allow LAN access |
+| `Token` | Access password, no auth when empty. When set, access via `http://IP:27777/?token=yourpassword` |
+
 ## Usage
 
 1. Start the CS2 server with SwiftlyS2 loaded
 2. Open `http://localhost:27777` in a browser
-3. Use the **Tools** menu to toggle panels
-4. Use the **Actions** menu to unlock commands/convars
+3. If Token is configured, append `?token=yourpassword` to the URL
+4. Use the **Tools** menu to toggle panels
+5. Use the **Actions** menu to unlock commands/convars
 
 ### Console Commands
 
