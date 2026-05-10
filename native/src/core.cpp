@@ -7,7 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #define EXPORT __declspec(dllexport)
-#define vp_protect(addr,size) do { DWORD _o; VirtualProtect(addr,size,PAGE_READWRITE,&_o); } while(0)
+#define vp_protect(addr,size,old) do { VirtualProtect(addr,size,PAGE_READWRITE,old); } while(0)
 #else
 #include <unistd.h>
 #include <sys/mman.h>
@@ -22,7 +22,7 @@ extern "C" {
 
 typedef void (*NetMsgCallback)(int direction, int msgId, const char* name, const char* data, int playerId, const char* senderName);
 
-static struct { void* entry; void* original; } g_filterHook, g_sendHook;
+static struct { void* entry; void* original; DWORD oldProt; } g_filterHook, g_sendHook;
 static NetMsgCallback g_callback;
 static bool g_installed;
 
@@ -56,16 +56,16 @@ EXPORT int InstallNetHooks(void* filterVTable, void* sendNetVTable, NetMsgCallba
 	if (filterVTable) {
 		g_filterHook.entry = (void**)((uint8_t*)filterVTable);
 		g_filterHook.original = *(void**)g_filterHook.entry;
-		vp_protect(g_filterHook.entry, 8);
+		vp_protect(g_filterHook.entry, 8, &g_filterHook.oldProt);
 		*(void**)g_filterHook.entry = (void*)Hook_FilterMessage;
-		vp_protect(g_filterHook.entry, 8);
+		VirtualProtect(g_filterHook.entry, 8, g_filterHook.oldProt, &g_filterHook.oldProt);
 	}
 	if (sendNetVTable) {
 		g_sendHook.entry = (void**)((uint8_t*)sendNetVTable + 15 * sizeof(void*));
 		g_sendHook.original = *(void**)g_sendHook.entry;
-		vp_protect(g_sendHook.entry, 8);
+		vp_protect(g_sendHook.entry, 8, &g_sendHook.oldProt);
 		*(void**)g_sendHook.entry = (void*)Hook_SendNetMessage;
-		vp_protect(g_sendHook.entry, 8);
+		VirtualProtect(g_sendHook.entry, 8, g_sendHook.oldProt, &g_sendHook.oldProt);
 	}
 	g_installed = true;
 	return 1;
@@ -76,7 +76,7 @@ EXPORT void RemoveNetHooks()
 	if (!g_installed) return;
 	void* hooks[2][2] = {{g_filterHook.entry, g_filterHook.original}, {g_sendHook.entry, g_sendHook.original}};
 	for (int i = 0; i < 2; i++) {
-		if (hooks[i][1]) { vp_protect(hooks[i][0], 8); *(void**)hooks[i][0] = hooks[i][1]; vp_protect(hooks[i][0], 8); }
+		if (hooks[i][1]) { DWORD old; VirtualProtect(hooks[i][0], 8, PAGE_READWRITE, &old); *(void**)hooks[i][0] = hooks[i][1]; VirtualProtect(hooks[i][0], 8, old, &old); }
 	}
 	g_installed = false;
 	g_callback = nullptr;

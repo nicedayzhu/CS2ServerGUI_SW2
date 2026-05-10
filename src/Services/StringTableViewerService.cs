@@ -33,36 +33,33 @@ public class StringTableViewerService
     public List<StringTableInfo> GetAllTables()
     {
         var result = new List<StringTableInfo>();
+        var seen = new HashSet<string>();
 
+        // Method 1: try known names first
         try
         {
-            foreach (var tableName in CommonStringTables)
+            foreach (var name in CommonStringTables)
             {
-                try
-                {
-                    var table = _core.StringTable.FindTable(tableName);
-                    if (table == null)
-                        continue;
-
-                    result.Add(new StringTableInfo
-                    {
-                        Id = table.TableId,
-                        Name = table.TableName,
-                        NumStrings = table.NumStrings
-                    });
-                }
-                catch
-                {
-                }
+                var table = _core.StringTable.FindTable(name);
+                if (table != null && seen.Add(table.TableName))
+                    result.Add(new StringTableInfo { Id = table.TableId, Name = table.TableName, NumStrings = table.NumStrings });
             }
-
-            result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
         }
-        catch (Exception ex)
+        catch { }
+
+        // Method 2: try ID iteration (tables usually have contiguous IDs 0..N)
+        try
         {
-            _logger.LogWarning(ex, "Error enumerating string tables");
+            for (int id = 0; id < 64; id++)
+            {
+                var table = _core.StringTable.FindTableById(id);
+                if (table != null && seen.Add(table.TableName))
+                    result.Add(new StringTableInfo { Id = table.TableId, Name = table.TableName, NumStrings = table.NumStrings });
+            }
         }
+        catch { }
 
+        result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
         return result;
     }
 
