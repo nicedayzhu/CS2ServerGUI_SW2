@@ -25,7 +25,6 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     private NativeCore? _nativeCore;
     private ConVarDumperService? _conVarDumper;
     private UnlockService? _unlockService;
-    private string _mapName = "";
     public static string? CurrentMapName;
 
     public ILogger<CS2ServerGUIPlugin> Logger => Core.LoggerFactory.CreateLogger<CS2ServerGUIPlugin>();
