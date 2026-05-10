@@ -97,13 +97,13 @@ public sealed unsafe class NativeCore : IDisposable
     {
         try
         {
-            var msgName = MsgIdToName.TryGetValue(msgId, out var n) ? n : $"netmsg_{msgId}";
-            var data = dataPtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(dataPtr) ?? "" : $"[msgId={msgId}]";
+            var name = namePtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(namePtr) ?? "" : MsgIdToName.TryGetValue(msgId, out var nm) ? nm : $"netmsg_{msgId}";
+            var data = dataPtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(dataPtr) ?? $"[msgId={msgId}]" : $"[msgId={msgId}]";
             var sender = senderNamePtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(senderNamePtr) ?? "" : "";
             if (direction == 0)
-                _logger.LogIncomingMessage(msgName, data, playerId, sender);
+                _logger.LogIncomingMessage(name, data, playerId, sender);
             else
-                _logger.LogOutgoingMessage(msgName, data, playerId);
+                _logger.LogOutgoingMessage(name, data, playerId);
         }
         catch { }
     }
