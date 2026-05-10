@@ -314,28 +314,7 @@ function renderEntityFields(fields) {
   if (!tbody) return;
 
   let html = '';
-  for (const f of fields || []) {
-    const netMark = f.isNetworked ? ' [net]' : '';
-    const hasKids = f.children && f.children.length > 0;
-    const rowId = 'ef' + (Math.random() * 1e6 | 0);
-    const expandIcon = hasKids ? '<span class="expand-toggle" data-row="' + rowId + '">+</span> ' : '';
-    html += `<tr id="${rowId}" class="${hasKids ? 'has-children' : ''}" data-children-expanded="0">
-      <td>${expandIcon}${esc(f.name)}${netMark}</td>
-      <td>${esc(f.type)}</td>
-      <td>${f.offset || 0}</td>
-      <td class="field-value">${esc(f.value)}</td>
-    </tr>`;
-    if (hasKids) {
-      for (const c of f.children) {
-        html += `<tr class="child-row child-of-${rowId}" style="display:none">
-          <td style="padding-left:24px">${esc(c.name)}</td>
-          <td>${esc(c.type)}</td>
-          <td>${c.offset || 0}</td>
-          <td class="field-value">${esc(c.value)}</td>
-        </tr>`;
-      }
-    }
-  }
+  renderFieldRows(fields, 0, '', (h) => { html += h; });
   tbody.innerHTML = html;
 
   tbody.querySelectorAll('.expand-toggle').forEach(el => {
@@ -352,6 +331,27 @@ function renderEntityFields(fields) {
       });
     });
   });
+}
+
+function renderFieldRows(fields, depth, parentId, add) {
+  const indent = depth * 20;
+  for (const f of fields || []) {
+    const netMark = f.isNetworked ? ' [net]' : '';
+    const hasKids = f.children && f.children.length > 0;
+    const rowId = 'ef' + (Math.random() * 1e6 | 0);
+    const cls = (hasKids ? 'has-children' : '') + (parentId ? ' child-row child-of-' + parentId : '');
+    const style = parentId ? 'style="display:none"' : '';
+    const expandIcon = hasKids ? '<span class="expand-toggle" data-row="' + rowId + '">+</span> ' : '';
+    add(`<tr id="${rowId}" class="${cls}" data-children-expanded="0" ${style}>
+      <td style="padding-left:${indent}px">${expandIcon}${esc(f.name)}${netMark}</td>
+      <td>${esc(f.type)}</td>
+      <td>${f.offset || 0}</td>
+      <td class="field-value">${esc(f.value)}</td>
+    </tr>`);
+    if (hasKids) {
+      renderFieldRows(f.children, depth + 1, rowId, add);
+    }
+  }
 }
 
 function renderPlayerList(players) {

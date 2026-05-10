@@ -1,6 +1,8 @@
+using System.Reflection;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Players;
+using SwiftlyS2.Shared.Natives;
 using CS2ServerGUI.Models;
 
 namespace CS2ServerGUI.Services;
@@ -37,9 +39,7 @@ public class PlayerService
                     State = GetConnectionState(player),
                     EntityIndex = (int?)player.Controller?.Entity?.NameStringTableIndex ?? -1,
                     IsFakeClient = player.IsFakeClient,
-                    ControllerPtr = player.Controller?.Entity != null
-                        ? $"0x{(long)player.Controller.Entity.Address:X}"
-                        : ""
+                    ControllerPtr = GetControllerPtr(player)
                 });
             }
         }
@@ -60,5 +60,35 @@ public class PlayerService
         if (player.IsAuthorized)
             return "Connected";
         return "Connecting";
+    }
+
+    private static string GetControllerPtr(IPlayer player)
+    {
+        try
+        {
+            // Try controller address directly (SwiftlyS2 native handle)
+            if (player.Controller is INativeHandle ctrl && ctrl.IsValid && ctrl.Address != IntPtr.Zero)
+                return $"0x{(long)ctrl.Address:X}";
+
+            // Try via Entity wrapper
+            try
+            {
+                var ent = player.Controller?.GetType().GetProperty("Entity")?.GetValue(player.Controller);
+                if (ent is INativeHandle entHandle && entHandle.IsValid && entHandle.Address != IntPtr.Zero)
+                    return $"0x{(long)entHandle.Address:X}";
+            }
+            catch { }
+
+            // Last resort: try Address property directly
+            try
+            {
+                var addr = player.Controller?.GetType().GetProperty("Address")?.GetValue(player.Controller) as IntPtr?;
+                if (addr.HasValue && addr.Value != IntPtr.Zero)
+                    return $"0x{(long)addr.Value:X}";
+            }
+            catch { }
+        }
+        catch { }
+        return "";
     }
 }
