@@ -49,6 +49,8 @@ public partial class CS2ServerGUIPlugin : BasePlugin
 
         _nativeCore.Start();
 
+        _conVarDumper.StartListening();
+
         Core.Event.OnMapLoad += (@event) => { CurrentMapName = @event.MapName; };
 
         _webServer = new WebServerService(
@@ -72,6 +74,7 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     {
         Logger.LogInformation("CS2ServerGUI unloading...");
 
+        _conVarDumper?.StopListening();
         _nativeCore?.Dispose();
         _webServer?.Stop();
         _netMessageLogger?.Dispose();
