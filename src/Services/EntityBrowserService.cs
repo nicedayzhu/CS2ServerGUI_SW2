@@ -98,7 +98,8 @@ public class EntityBrowserService
                     var typeName = SimplifyType(prop.PropertyType);
                     var valueStr = FormatValue(value);
                     int offset = offsetMap.TryGetValue(prop.Name, out var o) ? o : EstimateOffset(entity, prop);
-                    var field = new SchemaFieldInfo { Name = prop.Name, Type = typeName, Value = valueStr, Offset = offset, IsNetworked = false };
+                    bool networked = entityType.GetMethod(prop.Name + "Updated") != null;
+                    var field = new SchemaFieldInfo { Name = prop.Name, Type = typeName, Value = valueStr, Offset = offset, IsNetworked = networked };
                     if (value != null && depth < 3 && !IsLeafType(prop.PropertyType))
                     {
                         if (value is SwiftlyS2.Shared.Natives.INativeHandle handle && handle.IsValid && handle.Address != IntPtr.Zero)
@@ -165,7 +166,7 @@ public class EntityBrowserService
     public ServerStatus GetServerStatus()
     {
         var s = new ServerStatus();
-        try { var g = _core.Engine.GlobalVars; s.TickCount = g.TickCount; s.MaxClients = g.MaxClients; s.ServerIP = _core.Engine.ServerIP?.ToString() ?? ""; s.PlayerCount = _core.PlayerManager.PlayerCount; }
+        try { var g = _core.Engine.GlobalVars; s.TickCount = g.TickCount; s.MaxClients = g.MaxClients; s.ServerIP = _core.Engine.ServerIP?.ToString() ?? ""; s.PlayerCount = _core.PlayerManager.PlayerCount; s.MapName = ""; }
         catch { }
         return s;
     }

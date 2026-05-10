@@ -18,8 +18,9 @@ function init() {
   setupActions();
   setupEventSearch();
   fetchAll();
+  fetchStatus();
   connectWebSocket();
-  refreshTimer = setInterval(fetchAll, 2000);
+  refreshTimer = setInterval(() => { fetchAll(); fetchStatus(); }, 2000);
   showWelcomeIfNeeded();
 }
 
@@ -182,6 +183,15 @@ async function fetchAll() {
   ]);
 }
 
+async function fetchStatus() {
+  try {
+    const resp = await fetch('/api/status');
+    const status = await resp.json();
+    const mapEl = document.getElementById('status-map');
+    if (mapEl) mapEl.textContent = status.mapName || '-';
+  } catch(e) {}
+}
+
 async function fetchEntities() {
   try {
     const resp = await fetch('/api/entities');
@@ -279,9 +289,11 @@ function renderEntityFields(fields) {
 
   let html = '';
   for (const f of fields || []) {
+    const netMark = f.isNetworked ? ' [net]' : '';
     html += `<tr>
-      <td>${esc(f.name)}</td>
+      <td>${esc(f.name)}${netMark}</td>
       <td>${esc(f.type)}</td>
+      <td>${f.offset || 0}</td>
       <td class="field-value">${esc(f.value)}</td>
     </tr>`;
   }

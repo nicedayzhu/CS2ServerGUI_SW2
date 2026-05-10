@@ -1,11 +1,19 @@
 target("CS2ServerGUICore")
     set_kind("shared")
-    add_files("src/core.cpp")
+    add_files({
+        "src/core.cpp",
+        "../../CS2ServerGUI/protobufs/generated/netmessages.pb.cc",
+        "../../CS2ServerGUI/protobufs/generated/usercmd.pb.cc",
+        "../../CS2ServerGUI/protobufs/generated/cs_usercmd.pb.cc",
+        "../../CS2ServerGUI/protobufs/generated/network_connection.pb.cc",
+        "../../CS2ServerGUI/protobufs/generated/networkbasetypes.pb.cc",
+    })
     set_languages("cxx20")
     set_runtimes("MT")
     set_symbols("debug")
     add_defines("COMPILER_MSVC", "COMPILER_MSVC64", "WIN32", "WINDOWS")
     local SDK_PATH = "../vendor/s2sdk"
+    local PROTO_PATH = "../../CS2ServerGUI/protobufs/generated"
     add_includedirs({
         SDK_PATH,
         SDK_PATH .. "/public",
@@ -15,6 +23,7 @@ target("CS2ServerGUICore")
         SDK_PATH .. "/public/engine",
         SDK_PATH .. "/public/mathlib",
         SDK_PATH .. "/thirdparty/protobuf-3.21.8/src",
+        PROTO_PATH,
     })
     add_linkdirs({
         SDK_PATH .. "/lib/public/win64",

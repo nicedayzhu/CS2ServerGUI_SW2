@@ -12,6 +12,12 @@
 #include <networksystem/inetworkmessages.h>
 #include <tier1/utlstring.h>
 #include <tier1/convar.h>
+#include <tier1/bitbuf.h>
+
+// Protobuf headers for clc_Move parsing
+#include "netmessages.pb.h"
+#include "usercmd.pb.h"
+#include "cs_usercmd.pb.h"
 
 template<typename Fn> Fn VCall(void* obj, int index) { return (Fn)(*(void***)obj)[index]; }
 
@@ -34,11 +40,34 @@ static bool Hook_FilterMessage(void* pThis, void* pMsg, void* pNetChan)
 {
 	auto* pData = (CNetMessage*)pMsg;
 	int msgId = pData->GetNetMessage()->GetNetMessageInfo()->m_MessageId;
-	char nameBuf[128] = {}, dataBuf[1024] = {};
+	char nameBuf[128] = {}, dataBuf[4096] = {};
 	strncpy(nameBuf, pData->GetNetMessage()->GetNetMessageInfo()->m_pBinding->GetName(), 127);
-	CUtlString str;
-	pData->GetNetMessage()->GetNetMessageInfo()->m_pBinding->ToString(pData, str);
-	strncpy(dataBuf, str.String(), 1023);
+
+	// clc_Move: parse CSGOUserCmdPB for DebugString (same as original)
+	if (msgId == 17) // CLC_Messages::clc_Move
+	{
+		auto* msg = pData->ToPB<CCLCMsg_Move>();
+		if (msg && msg->has_data())
+		{
+			bf_read buf(msg->data().data(), msg->data().size());
+			CSGOUserCmdPB userCmd;
+			userCmd.ParseFromArray(msg->data().data(), msg->data().size());
+			strncpy(dataBuf, userCmd.DebugString().c_str(), 4095);
+		}
+		else
+		{
+			CUtlString str;
+			pData->GetNetMessage()->GetNetMessageInfo()->m_pBinding->ToString(pData, str);
+			strncpy(dataBuf, str.String(), 4095);
+		}
+	}
+	else
+	{
+		CUtlString str;
+		pData->GetNetMessage()->GetNetMessageInfo()->m_pBinding->ToString(pData, str);
+		strncpy(dataBuf, str.String(), 4095);
+	}
+
 	char senderBuf[128] = {};
 	void* clientNamePtr = *(void**)((uint8_t*)pNetChan + 64);
 	if (clientNamePtr) strncpy(senderBuf, (const char*)clientNamePtr, 127);

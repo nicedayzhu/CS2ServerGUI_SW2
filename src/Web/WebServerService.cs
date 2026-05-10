@@ -307,7 +307,11 @@ public sealed class WebServerService : IDisposable
 
     private void SetupRoutes()
     {
-        _getRoutes["/api/status"] = _ => Task.FromResult<object?>(SafeCall(() => _entityBrowser.GetServerStatus()));
+        _getRoutes["/api/status"] = _ => Task.FromResult<object?>(SafeCall(() => {
+            var s = _entityBrowser.GetServerStatus();
+            s.MapName = CS2ServerGUIPlugin.CurrentMapName ?? "";
+            return s;
+        }));
         _getRoutes["/api/entities"] = _ => Task.FromResult<object?>(SafeCall(() => _entityBrowser.GetAllEntities()));
         _getRoutes["/api/entities/{idx:int}"] = req =>
         {
