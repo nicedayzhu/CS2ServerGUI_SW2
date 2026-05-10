@@ -12,10 +12,6 @@ target("CS2ServerGUICore")
         "protobufs/cs_usercmd.pb.cc",
         "protobufs/network_connection.pb.cc",
         "protobufs/networkbasetypes.pb.cc",
-        SDK_PATH .. "/public/tier1/convar.cpp",
-        SDK_PATH .. "/public/tier1/tier1.cpp",
-        SDK_PATH .. "/public/tier1/bitbuf.cpp",
-        SDK_PATH .. "/public/tier0/memoverride.cpp",
     })
     add_includedirs({
         SDK_PATH .. "/public",
@@ -33,9 +29,6 @@ target("CS2ServerGUICore")
         add_linkdirs({ SDK_PATH .. "/lib/public/win64" })
         add_links({
             SDK_PATH .. "/lib/public/win64/2015/libprotobuf.lib",
-            SDK_PATH .. "/lib/public/win64/tier0.lib",
-            SDK_PATH .. "/lib/public/win64/tier1.lib",
-            SDK_PATH .. "/lib/public/win64/interfaces.lib",
         })
     else
         add_linkdirs({ SDK_PATH .. "/lib/linux64" })
