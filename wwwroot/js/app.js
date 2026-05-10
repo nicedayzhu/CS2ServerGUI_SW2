@@ -4,7 +4,7 @@
 
 let ws = null;
 let eventPaused = false;
-let selectedEntityIndex = null;
+let selectedEntityPtr = null;
 let selectedEventData = null;
 let eventFilter = 'all';
 let entityFilterText = '';
@@ -237,10 +237,9 @@ function renderEntityList() {
   let idx = 0;
   for (const ent of entities) {
     if (entityFilterText && !ent.className.toLowerCase().includes(entityFilterText)) continue;
-    const sel = ent.index === selectedEntityIndex ? ' selected' : '';
-    html += `<tr class="${sel}" data-index="${ent.index}">
+    const sel = ent.entityPtr === selectedEntityPtr ? ' selected' : '';
+    html += `<tr class="${sel}" data-ptr="${ent.entityPtr}">
       <td>${++idx}</td>
-      <td>${ent.index}</td>
       <td>${esc(ent.className)}</td>
       <td>${esc(ent.designerName)}</td>
     </tr>`;
@@ -250,11 +249,11 @@ function renderEntityList() {
   // Click handler
   tbody.querySelectorAll('tr').forEach(row => {
     row.addEventListener('click', async () => {
-      selectedEntityIndex = parseInt(row.dataset.index);
-      renderEntityList(); // Update selection
-
+      const ptr = row.dataset.ptr;
+      selectedEntityPtr = ptr;
+      renderEntityList();
       try {
-        const resp = await fetch('/api/entities/' + selectedEntityIndex);
+        const resp = await fetch('/api/entity/' + ptr);
         const fields = await resp.json();
         renderEntityFields(fields);
       } catch(e) {}

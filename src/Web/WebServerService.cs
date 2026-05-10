@@ -316,6 +316,11 @@ public sealed class WebServerService : IDisposable
                 ? SafeCall(() => _entityBrowser.GetEntityFields(idx))
                 : new List<SchemaFieldInfo>());
         };
+        _getRoutes["/api/entity/{ptr}"] = req =>
+        {
+            var ptr = req.RouteParams.GetValueOrDefault("ptr", "");
+            return Task.FromResult<object?>(SafeCall(() => _entityBrowser.GetEntityFieldsByPtr(ptr)));
+        };
         _getRoutes["/api/entityclasses"] = _ => Task.FromResult<object?>(SafeCall(() => _entityBrowser.GetEntityClasses()));
         _getRoutes["/api/players"] = _ => Task.FromResult<object?>(SafeCall(() => _playerService.GetAllPlayers()));
         _getRoutes["/api/stringtables"] = _ => Task.FromResult<object?>(SafeCall(() => _stringTableService.GetAllTables()));
