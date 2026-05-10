@@ -361,10 +361,11 @@ function renderPlayerList(players) {
   let html = '';
   for (const p of players || []) {
     const ptr = esc(p.controllerPtr || '');
-    html += `<tr data-ptr="${ptr}">
+    const pname = esc(p.name || '');
+    html += `<tr data-ptr="${ptr}" data-pname="${pname}">
       <td>${p.slot}</td>
       <td>${p.userId}</td>
-      <td>${esc(p.name)}</td>
+      <td>${pname}</td>
       <td>${p.steamId64}</td>
       <td>${esc(p.state)}</td>
     </tr>`;
@@ -373,7 +374,18 @@ function renderPlayerList(players) {
 
   tbody.querySelectorAll('tr').forEach(row => {
     row.addEventListener('click', async () => {
-      const ptr = row.dataset.ptr;
+      var ptr = row.dataset.ptr;
+      if (!ptr) {
+        const pname = row.dataset.pname || '';
+        const entities = window._entities || [];
+        for (const ent of entities) {
+          if (ent.className && (ent.className.toLowerCase().indexOf('player_controller') !== -1 ||
+              ent.className.toLowerCase().indexOf(pname.toLowerCase()) !== -1)) {
+            ptr = ent.entityPtr;
+            break;
+          }
+        }
+      }
       if (ptr) {
         selectedEntityPtr = ptr;
         document.querySelector('[data-panel="entity-browser"]').checked = true;

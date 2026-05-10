@@ -23,6 +23,9 @@ target("CS2ServerGUICore")
         SDK_PATH .. "/public/tier0",
         SDK_PATH .. "/public/tier1",
         SDK_PATH .. "/public/networksystem",
+        SDK_PATH .. "/public/schemasystem",
+        SDK_PATH .. "/public/entity2",
+        SDK_PATH .. "/game/shared",
         SDK_PATH .. "/thirdparty/protobuf-3.21.8/src",
         PROTO_PATH,
     })

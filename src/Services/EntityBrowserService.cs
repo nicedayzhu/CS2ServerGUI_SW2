@@ -8,12 +8,14 @@ namespace CS2ServerGUI.Services;
 public class EntityBrowserService
 {
     private readonly ISwiftlyCore _core;
+    private readonly NativeCore? _native;
     private readonly ILogger _logger;
     private List<EntityClassInfo>? _entityClasses;
 
-    public EntityBrowserService(ISwiftlyCore core)
+    public EntityBrowserService(ISwiftlyCore core, NativeCore? native = null)
     {
         _core = core;
+        _native = native;
         _logger = core.LoggerFactory.CreateLogger("CS2ServerGUI.EntityBrowser");
     }
 
@@ -41,6 +43,55 @@ public class EntityBrowserService
     public List<SchemaFieldInfo> GetEntityFields(uint listIndex) { return GetEntityFieldsByPtr(""); }
 
     public List<SchemaFieldInfo> GetEntityFieldsByPtr(string ptrStr)
+    {
+        var result = new List<SchemaFieldInfo>();
+        try
+        {
+            if (long.TryParse(ptrStr.Replace("0x", "").Replace("0X", ""),
+                System.Globalization.NumberStyles.HexNumber, null, out var targetAddr) && targetAddr != 0)
+            {
+                // Try native schema walker first
+                var nativeJson = _native?.GetEntitySchemaJson((IntPtr)targetAddr);
+                if (!string.IsNullOrEmpty(nativeJson) && nativeJson.Length > 4 && nativeJson != "[]")
+                {
+                    try
+                    {
+                        using var doc = System.Text.Json.JsonDocument.Parse(nativeJson);
+                        ParseSchemaArray(doc.RootElement, result);
+                        return result;
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+
+        // Fallback: C# reflection-based field reading
+        return GetEntityFieldsByPtrLegacy(ptrStr);
+    }
+
+    private static void ParseSchemaArray(System.Text.Json.JsonElement el, List<SchemaFieldInfo> result)
+    {
+        foreach (var field in el.EnumerateArray())
+        {
+            var info = new SchemaFieldInfo
+            {
+                Name = field.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
+                Type = field.TryGetProperty("type", out var t) ? t.GetString() ?? "" : "",
+                Offset = field.TryGetProperty("offset", out var o) ? o.GetInt32() : 0,
+                Value = field.TryGetProperty("value", out var v) ? v.GetString() ?? "" : "",
+            };
+            if (field.TryGetProperty("children", out var children) && children.GetArrayLength() > 0)
+            {
+                var kids = new List<SchemaFieldInfo>();
+                ParseSchemaArray(children, kids);
+                info.Children = kids;
+            }
+            result.Add(info);
+        }
+    }
+
+    private List<SchemaFieldInfo> GetEntityFieldsByPtrLegacy(string ptrStr)
     {
         var result = new List<SchemaFieldInfo>();
         try
@@ -90,10 +141,12 @@ public class EntityBrowserService
 
             var entityType = entity.GetType();
             if (entityType.Name.EndsWith("Impl")) entityType = entityType.GetInterfaces().FirstOrDefault(i => !i.Name.EndsWith("Impl") && !i.Name.StartsWith("I")) ?? entityType;
+            var skipNames = new HashSet<string> { "Address", "IsValid", "Item", "Entity", "EntityInstance", "EntityHandle",
+                "Prev", "Next", "PrevByClass", "IsFakeClient" };
             var props = entityType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
             foreach (var prop in props)
             {
-                if (prop.Name is "Address" or "IsValid" or "Item" || prop.GetIndexParameters().Length > 0) continue;
+                if (skipNames.Contains(prop.Name) || prop.GetIndexParameters().Length > 0) continue;
                 try
                 {
                     var value = prop.GetValue(entity);

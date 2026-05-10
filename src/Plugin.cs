@@ -41,7 +41,7 @@ public partial class CS2ServerGUIPlugin : BasePlugin
 
         Logger.LogInformation("CS2ServerGUI loading... (hotReload={HotReload})", hotReload);
 
-        _entityBrowser = new EntityBrowserService(Core);
+        _entityBrowser = new EntityBrowserService(Core, _nativeCore);
         _netMessageLogger = new NetMessageLoggerService(Core);
         _nativeCore = new NativeCore(Core, _netMessageLogger);
         _conVarDumper = new ConVarDumperService(Core, _nativeCore);
