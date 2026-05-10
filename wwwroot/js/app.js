@@ -10,9 +10,14 @@ let eventFilter = 'all';
 let entityFilterText = '';
 let eventSearchText = '';
 let refreshTimer = null;
+let authToken = '';
 
 // --- Init ---
 function init() {
+  authToken = readToken();
+  if (location.search.indexOf('token=') !== -1) {
+    history.replaceState(null, '', location.pathname);
+  }
   setupMenuBar();
   setupPanels();
   setupActions();
@@ -22,6 +27,27 @@ function init() {
   connectWebSocket();
   refreshTimer = setInterval(() => { fetchAll(); fetchStatus(); }, 2000);
   showWelcomeIfNeeded();
+}
+
+function readToken() {
+  const m = /[?&]token=([^&]+)/.exec(location.search);
+  if (m) { sessionStorage.setItem('cs2gui_token', decodeURIComponent(m[1])); }
+  return sessionStorage.getItem('cs2gui_token') || '';
+}
+
+function apiUrl(path, withTokenQ) {
+  if (!authToken) return path;
+  return path + (path.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(authToken);
+}
+
+async function apiFetch(path, opts) {
+  const resp = await fetch(apiUrl(path), opts);
+  if (resp.status === 401) {
+    authToken = '';
+    sessionStorage.removeItem('cs2gui_token');
+    location.reload();
+  }
+  return resp;
 }
 
 // --- Menu Bar ---
@@ -87,7 +113,7 @@ function setupActions() {
   document.getElementById('action-unlock-commands')?.addEventListener('click', async (e) => {
     e.preventDefault();
     try {
-      const resp = await fetch('/api/unlock/commands', { method: 'POST' });
+      const resp = await apiFetch('/api/unlock/commands', { method: 'POST' });
       const data = await resp.json();
       alert(data.message || 'Done');
     } catch (err) {
@@ -98,7 +124,7 @@ function setupActions() {
   document.getElementById('action-unlock-convars')?.addEventListener('click', async (e) => {
     e.preventDefault();
     try {
-      const resp = await fetch('/api/unlock/convars', { method: 'POST' });
+      const resp = await apiFetch('/api/unlock/convars', { method: 'POST' });
       const data = await resp.json();
       alert(data.message || 'Done');
     } catch (err) {
@@ -138,7 +164,7 @@ function setupActions() {
 // --- WebSocket ---
 function connectWebSocket() {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = protocol + '//' + location.host + '/ws/events';
+  const url = apiUrl(protocol + '//' + location.host + '/ws/events');
   ws = new WebSocket(url);
 
   ws.onopen = () => {
@@ -185,7 +211,7 @@ async function fetchAll() {
 
 async function fetchStatus() {
   try {
-    const resp = await fetch('/api/status');
+    const resp = await apiFetch('/api/status');
     const status = await resp.json();
     const mapEl = document.getElementById('status-map');
     if (mapEl) mapEl.textContent = status.mapName || '-';
@@ -194,7 +220,7 @@ async function fetchStatus() {
 
 async function fetchEntities() {
   try {
-    const resp = await fetch('/api/entities');
+    const resp = await apiFetch('/api/entities');
     window._entities = await resp.json();
     renderEntityList();
   } catch(e) { console.error('fetch entities:', e); }
@@ -202,7 +228,7 @@ async function fetchEntities() {
 
 async function fetchPlayers() {
   try {
-    const resp = await fetch('/api/players');
+    const resp = await apiFetch('/api/players');
     const players = await resp.json();
     renderPlayerList(players);
   } catch(e) {}
@@ -210,7 +236,7 @@ async function fetchPlayers() {
 
 async function fetchEntityClasses() {
   try {
-    const resp = await fetch('/api/entityclasses');
+    const resp = await apiFetch('/api/entityclasses');
     const classes = await resp.json();
     renderEntityClasses(classes);
   } catch(e) {}
@@ -218,7 +244,7 @@ async function fetchEntityClasses() {
 
 async function fetchConVars() {
   try {
-    const resp = await fetch('/api/convars');
+    const resp = await apiFetch('/api/convars');
     const convars = await resp.json();
     renderConVars(convars);
   } catch(e) {}
@@ -226,7 +252,7 @@ async function fetchConVars() {
 
 async function fetchCommands() {
   try {
-    const resp = await fetch('/api/commands');
+    const resp = await apiFetch('/api/commands');
     const commands = await resp.json();
     renderCommands(commands);
   } catch(e) {}
@@ -234,7 +260,7 @@ async function fetchCommands() {
 
 async function fetchStringTables() {
   try {
-    const resp = await fetch('/api/stringtables');
+    const resp = await apiFetch('/api/stringtables');
     const tables = await resp.json();
     renderStringTableList(tables);
   } catch(e) {}
@@ -242,7 +268,7 @@ async function fetchStringTables() {
 
 async function fetchEvents() {
   try {
-    const resp = await fetch('/api/events');
+    const resp = await apiFetch('/api/events');
     const events = await resp.json();
     window._events = events;
     renderEventLog();
@@ -275,7 +301,7 @@ function renderEntityList() {
       selectedEntityPtr = ptr;
       renderEntityList();
       try {
-        const resp = await fetch('/api/entity/' + ptr);
+        const resp = await apiFetch('/api/entity/' + ptr);
         const fields = await resp.json();
         renderEntityFields(fields);
       } catch(e) {}
@@ -354,7 +380,7 @@ function renderPlayerList(players) {
         document.getElementById('panel-entity-browser').style.display = '';
         renderEntityList();
         try {
-          const resp = await fetch('/api/entity/' + ptr);
+          const resp = await apiFetch('/api/entity/' + ptr);
           const fields = await resp.json();
           renderEntityFields(fields);
         } catch(e) {}
@@ -381,7 +407,7 @@ function renderStringTableList(tables) {
     row.addEventListener('click', async () => {
       const name = row.dataset.name;
       try {
-        const resp = await fetch('/api/stringtables/' + encodeURIComponent(name));
+        const resp = await apiFetch('/api/stringtables/' + encodeURIComponent(name));
         const strings = await resp.json();
         renderStringTableStrings(strings);
       } catch(e) {}
@@ -487,14 +513,14 @@ function toggleEventPause() {
   if (btn) btn.textContent = eventPaused ? 'Resume' : 'Pause';
 
   const url = eventPaused ? '/api/events/pause' : '/api/events/resume';
-  fetch(url).catch(() => {});
+  apiFetch(url).catch(() => {});
 }
 
 function clearEvents() {
   window._events = [];
   renderEventLog();
   document.getElementById('event-detail').textContent = 'Select an event to view details...';
-  fetch('/api/events/clear').catch(() => {});
+  apiFetch('/api/events/clear').catch(() => {});
 }
 
 // --- Welcome Modal ---

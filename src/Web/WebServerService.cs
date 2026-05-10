@@ -139,6 +139,25 @@ public sealed class WebServerService : IDisposable
                     query = rawPath[(qIdx + 1)..];
                 }
 
+                // Token check for API and WebSocket routes
+                if (!string.IsNullOrEmpty(_config.Token) &&
+                    (path.StartsWith("/api/") || path.StartsWith("/ws/")))
+                {
+                    if (!CheckToken(query, headers, _config.Token))
+                    {
+                        if (path.StartsWith("/ws/"))
+                        {
+                            var badReq = "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nToken required";
+                            await stream.WriteAsync(Encoding.ASCII.GetBytes(badReq), token);
+                        }
+                        else
+                        {
+                            await SendJsonResponse(stream, new { error = "Token required" }, token, 401);
+                        }
+                        return;
+                    }
+                }
+
                 // Static file serving (non-API, non-WS paths)
                 if (method == "GET" && !path.StartsWith("/api/") && !path.StartsWith("/ws/"))
                 {
@@ -207,7 +226,7 @@ public sealed class WebServerService : IDisposable
         await stream.WriteAsync(fileBytes, token);
     }
 
-    private static async Task SendJsonResponse(NetworkStream stream, object? data, CancellationToken token)
+    private static async Task SendJsonResponse(NetworkStream stream, object? data, CancellationToken token, int statusCode = 200)
     {
         var json = System.Text.Json.JsonSerializer.Serialize(data ?? new { }, new JsonSerializerOptions
         {
@@ -215,7 +234,8 @@ public sealed class WebServerService : IDisposable
             WriteIndented = false
         });
         var bytes = Encoding.UTF8.GetBytes(json);
-        var header = $"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
+        var statusText = statusCode switch { 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", _ => "OK" };
+        var header = $"HTTP/1.1 {statusCode} {statusText}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(header), token);
         await stream.WriteAsync(bytes, token);
     }
@@ -368,6 +388,46 @@ public sealed class WebServerService : IDisposable
     {
         try { return func(); }
         catch (Exception ex) { return new { error = ex.Message }; }
+    }
+
+    private static bool CheckToken(string query, Dictionary<string, string> headers, string expected)
+    {
+        var token = ParseQueryParam(query, "token");
+        if (string.Equals(token, expected, StringComparison.Ordinal))
+            return true;
+        var cookie = GetCookie(headers, "cs2gui_token");
+        return string.Equals(cookie, expected, StringComparison.Ordinal);
+    }
+
+    private static string ParseQueryParam(string query, string key)
+    {
+        if (string.IsNullOrEmpty(query)) return "";
+        foreach (var pair in query.Split('&'))
+        {
+            var eq = pair.IndexOf('=');
+            if (eq < 0) continue;
+            var k = Uri.UnescapeDataString(pair[..eq]);
+            var v = eq + 1 < pair.Length ? Uri.UnescapeDataString(pair[(eq + 1)..]) : "";
+            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase))
+                return v;
+        }
+        return "";
+    }
+
+    private static string GetCookie(Dictionary<string, string> headers, string name)
+    {
+        if (!headers.TryGetValue("Cookie", out var cookieHeader))
+            return "";
+        foreach (var cookie in cookieHeader.Split(';'))
+        {
+            var eq = cookie.IndexOf('=');
+            if (eq < 0) continue;
+            var k = cookie[..eq].Trim();
+            var v = eq + 1 < cookie.Length ? cookie[(eq + 1)..].Trim() : "";
+            if (string.Equals(k, name, StringComparison.OrdinalIgnoreCase))
+                return v;
+        }
+        return "";
     }
 
     private void OnNetMessageEvent(NetMessageEvent evt)
