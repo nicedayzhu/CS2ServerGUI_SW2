@@ -8,84 +8,15 @@ namespace CS2ServerGUI.Services;
 public class ConVarDumperService
 {
     private readonly ISwiftlyCore _core;
-    private readonly NativeCore? _native;
     private readonly ILogger _log;
 
-    public ConVarDumperService(ISwiftlyCore core, NativeCore? native = null)
+    public ConVarDumperService(ISwiftlyCore core)
     {
         _core = core;
-        _native = native;
         _log = core.LoggerFactory.CreateLogger("CS2ServerGUI.ConVarDumper");
     }
 
     public List<ConVarInfo> GetAllConVars()
-    {
-        // Try native enumeration first
-        var nativeJson = _native?.GetConVarsJson();
-        if (!string.IsNullOrEmpty(nativeJson) && nativeJson != "[]")
-        {
-            return ParseNativeConVars(nativeJson);
-        }
-
-        // Fallback to known list
-        return GetKnownConVars();
-    }
-
-    public List<ConCommandInfo> GetAllCommands()
-    {
-        var nativeJson = _native?.GetCommandsJson();
-        if (!string.IsNullOrEmpty(nativeJson) && nativeJson != "[]")
-        {
-            return ParseNativeCommands(nativeJson);
-        }
-        return GetKnownCommands();
-    }
-
-    private List<ConVarInfo> ParseNativeConVars(string json)
-    {
-        var result = new List<ConVarInfo>();
-        try
-        {
-            var arr = System.Text.Json.JsonSerializer.Deserialize<List<System.Text.Json.JsonElement>>(json);
-            if (arr == null) return result;
-            foreach (var item in arr)
-            {
-            result.Add(new ConVarInfo
-            {
-                Name = item.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
-                Type = item.TryGetProperty("type", out var t) ? t.GetString() ?? "" : "",
-                DefaultValue = item.TryGetProperty("default", out var d) ? d.GetString() ?? "" : "",
-                Flags = item.TryGetProperty("flags", out var f) && f.TryGetUInt64(out var fv) ? FormatConVarFlags(fv) : "",
-                Description = item.TryGetProperty("desc", out var desc) ? desc.GetString() ?? "" : ""
-            });
-            }
-        }
-        catch { }
-        return result;
-    }
-
-    private List<ConCommandInfo> ParseNativeCommands(string json)
-    {
-        var result = new List<ConCommandInfo>();
-        try
-        {
-            var arr = System.Text.Json.JsonSerializer.Deserialize<List<System.Text.Json.JsonElement>>(json);
-            if (arr == null) return result;
-            foreach (var item in arr)
-            {
-            result.Add(new ConCommandInfo
-            {
-                Name = item.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
-                Flags = item.TryGetProperty("flags", out var f) && f.TryGetUInt64(out var fv) ? FormatConVarFlags(fv) : "",
-                Description = item.TryGetProperty("desc", out var d) ? d.GetString() ?? "" : ""
-            });
-            }
-        }
-        catch { }
-        return result;
-    }
-
-    private List<ConVarInfo> GetKnownConVars()
     {
         var result = new List<ConVarInfo>();
         foreach (var name in KnownConVarList)
@@ -94,33 +25,63 @@ public class ConVarDumperService
             {
                 var cv = _core.ConVar.FindAsString(name);
                 if (cv == null) continue;
-                result.Add(new ConVarInfo { Name = cv.Name, Type = "convar", DefaultValue = cv.DefaultValueAsString ?? "", Flags = FormatConVarFlags((ulong)cv.Flags), Description = cv.HelpText ?? "" });
+                result.Add(new ConVarInfo { Name = cv.Name, Type = "convar", DefaultValue = cv.DefaultValueAsString ?? "", Flags = FormatFlags(cv.Flags), Description = cv.HelpText ?? "" });
             }
             catch { }
         }
+        result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
         return result;
     }
 
-    private List<ConCommandInfo> GetKnownCommands() { return new(); }
+    public List<ConCommandInfo> GetAllCommands()
+    {
+        var result = new List<ConCommandInfo>();
+        foreach (var name in KnownCommandList)
+        {
+            try
+            {
+                var cv = _core.ConVar.FindAsString(name);
+                result.Add(new ConCommandInfo { Name = name, Flags = cv != null ? FormatFlags(cv.Flags) : "", Description = cv?.HelpText ?? "" });
+            }
+            catch { }
+        }
+        result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+        return result;
+    }
 
-    public static string FormatConVarFlags(ulong flags)
+    public static string FormatFlags(ConvarFlags flags)
     {
         var parts = new List<string>();
-        if ((flags & 0x001) != 0) parts.Add("LINKED");
-        if ((flags & 0x002) != 0) parts.Add("DEVONLY");
-        if ((flags & 0x004) != 0) parts.Add("GAMEDLL");
-        if ((flags & 0x008) != 0) parts.Add("CLIENTDLL");
-        if ((flags & 0x010) != 0) parts.Add("HIDDEN");
-        if ((flags & 0x020) != 0) parts.Add("PROTECTED");
-        if ((flags & 0x040) != 0) parts.Add("SPONLY");
-        if ((flags & 0x080) != 0) parts.Add("ARCHIVE");
-        if ((flags & 0x100) != 0) parts.Add("NOTIFY");
-        if ((flags & 0x200) != 0) parts.Add("USERINFO");
-        if ((flags & 0x4000) != 0) parts.Add("CHEAT");
-        if ((flags & 0x2000) != 0) parts.Add("REPLICATED");
-        if ((flags & 0x100000000) != 0) parts.Add("DEFENSIVE");
+        if ((flags & ConvarFlags.LINKED_COMMAND) != 0) parts.Add("LINKED");
+        if ((flags & ConvarFlags.DEVELOPMENT_ONLY) != 0) parts.Add("DEVONLY");
+        if ((flags & ConvarFlags.GAMEDLL) != 0) parts.Add("GAMEDLL");
+        if ((flags & ConvarFlags.CLIENTDLL) != 0) parts.Add("CLIENTDLL");
+        if ((flags & ConvarFlags.HIDDEN) != 0) parts.Add("HIDDEN");
+        if ((flags & ConvarFlags.PROTECTED) != 0) parts.Add("PROTECTED");
+        if ((flags & ConvarFlags.SPONLY) != 0) parts.Add("SPONLY");
+        if ((flags & ConvarFlags.ARCHIVE) != 0) parts.Add("ARCHIVE");
+        if ((flags & ConvarFlags.NOTIFY) != 0) parts.Add("NOTIFY");
+        if ((flags & ConvarFlags.CHEAT) != 0) parts.Add("CHEAT");
+        if ((flags & ConvarFlags.REPLICATED) != 0) parts.Add("REPLICATED");
+        if ((flags & ConvarFlags.DEMO) != 0) parts.Add("DEMO");
+        if ((flags & ConvarFlags.DONTRECORD) != 0) parts.Add("DONTRECORD");
+        if ((flags & ConvarFlags.RELEASE) != 0) parts.Add("RELEASE");
+        if ((flags & ConvarFlags.DEFENSIVE) != 0) parts.Add("DEFENSIVE");
         return parts.Count > 0 ? string.Join(" | ", parts) : "NONE";
     }
 
-    private static readonly string[] KnownConVarList = { "sv_cheats","sv_gravity","sv_maxspeed","hostname","mp_timelimit","mp_roundtime","mp_startmoney","mp_maxmoney","sv_alltalk","sv_deadtalk","bot_quota" };
+    private static readonly string[] KnownConVarList = {
+        "sv_cheats","sv_accelerate","sv_airaccelerate","sv_gravity","sv_friction","sv_maxspeed","sv_stopspeed",
+        "sv_maxvelocity","sv_jump_impulse","mp_timelimit","mp_roundtime","mp_startmoney","mp_maxmoney",
+        "mp_freezetime","mp_buytime","mp_c4timer","mp_halftime","mp_autokick","mp_autoteambalance",
+        "mp_friendlyfire","hostname","rcon_password","sv_password","sv_region","sv_tags","tv_enable",
+        "bot_quota","bot_difficulty","sv_alltalk","sv_deadtalk","sv_voiceenable","sv_lan","sv_allow_votes",
+        "sv_infinite_ammo","sv_regeneration_force_on","sv_showimpacts","sv_showimpacts_time",
+    };
+
+    private static readonly string[] KnownCommandList = {
+        "sv_cheats","mp_restartgame","mp_warmup_start","mp_warmup_end","changelevel","map","kick","kickid",
+        "status","ping","bot_add","bot_kick","say","say_team","exec","echo","find","help","cvarlist",
+        "ent_create","ent_remove","ent_fire","give","noclip","god","kill",
+    };
 }

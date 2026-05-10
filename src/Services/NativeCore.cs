@@ -19,25 +19,11 @@ public sealed unsafe class NativeCore : IDisposable
     [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
     private static extern void RemoveNetHooks();
 
-    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int EnumerateConVars(IntPtr icvarPtr, IntPtr buffer, int bufferSize);
-
-    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int EnumerateCommands(IntPtr icvarPtr, IntPtr buffer, int bufferSize);
-
-    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int UnlockAll(IntPtr icvarPtr);
-
-    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int EnumerateStringTables(IntPtr containerPtr, IntPtr buffer, int bufferSize);
-
     private readonly ISwiftlyCore _core;
     private readonly NetMessageLoggerService _logger;
     private readonly ILogger _log;
     private bool _installed;
-    private NetMsgCallback? _callbackDelegate;
-
-    public bool IsInstalled => _installed;
+    private NetMsgCallback? _cb;
 
     static NativeCore() { BuildMessageMap(); }
 
@@ -46,25 +32,19 @@ public sealed unsafe class NativeCore : IDisposable
         try
         {
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                foreach (var type in asm.GetTypes())
-                {
-                    foreach (var iface in type.GetInterfaces())
+                foreach (var t in asm.GetTypes())
+                    foreach (var iface in t.GetInterfaces())
                     {
                         if (!iface.IsGenericType || iface.GetGenericTypeDefinition() != typeof(INetMessage<>)) continue;
                         try
                         {
-                            var idProp = iface.GetProperty("MessageId", BindingFlags.Static | BindingFlags.Public | BindingFlags.FlattenHierarchy);
-                            var nameProp = iface.GetProperty("MessageName", BindingFlags.Static | BindingFlags.Public | BindingFlags.FlattenHierarchy);
-                            var id = (int?)idProp?.GetValue(null);
-                            var name = (string?)nameProp?.GetValue(null);
+                            var id = (int?)iface.GetProperty("MessageId", BindingFlags.Static | BindingFlags.Public)?.GetValue(null);
+                            var name = (string?)iface.GetProperty("MessageName", BindingFlags.Static | BindingFlags.Public)?.GetValue(null);
                             if (id.HasValue && !string.IsNullOrEmpty(name) && !MsgIdToName.ContainsKey(id.Value))
                                 MsgIdToName[id.Value] = name;
                         }
                         catch { }
                     }
-                }
-            }
         }
         catch { }
     }
@@ -79,15 +59,14 @@ public sealed unsafe class NativeCore : IDisposable
     {
         try
         {
-            var vtable = _core.Memory.GetVTableAddress("engine2", "CServerSideClient");
-            if (vtable == null) { _log.LogWarning("CServerSideClient vtable not found"); return false; }
-            _callbackDelegate = OnMessage;
-            var result = InstallNetHooks((IntPtr)vtable.Value, (IntPtr)vtable.Value, _callbackDelegate);
-            _installed = result != 0;
-            _log.LogInformation("Native hooks installed={Installed} (msg map: {Count})", _installed, MsgIdToName.Count);
+            var vt = _core.Memory.GetVTableAddress("engine2", "CServerSideClient");
+            if (vt == null) { _log.LogWarning("CServerSideClient vtable not found"); return false; }
+            _cb = OnMessage;
+            _installed = InstallNetHooks(vt.Value, vt.Value, _cb) != 0;
+            _log.LogInformation("Net hooks installed={I} (msg map: {N})", _installed, MsgIdToName.Count);
             return _installed;
         }
-        catch (Exception ex) { _log.LogWarning(ex, "Native hooks failed"); return false; }
+        catch (Exception ex) { _log.LogWarning(ex, "Hook install failed"); return false; }
     }
 
     public void Stop() { try { if (_installed) RemoveNetHooks(); } catch { } _installed = false; }
@@ -97,64 +76,14 @@ public sealed unsafe class NativeCore : IDisposable
     {
         try
         {
-            var name = namePtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(namePtr) ?? "" : MsgIdToName.TryGetValue(msgId, out var nm) ? nm : $"netmsg_{msgId}";
-            var data = dataPtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(dataPtr) ?? $"[msgId={msgId}]" : $"[msgId={msgId}]";
+            var msgName = MsgIdToName.TryGetValue(msgId, out var n) ? n : $"netmsg_{msgId}";
             var sender = senderNamePtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(senderNamePtr) ?? "" : "";
+            var data = $"[msgId={msgId}]";
             if (direction == 0)
-                _logger.LogIncomingMessage(name, data, playerId, sender);
+                _logger.LogIncomingMessage(msgName, data, playerId, sender);
             else
-                _logger.LogOutgoingMessage(name, data, playerId);
+                _logger.LogOutgoingMessage(msgName, data, playerId);
         }
         catch { }
-    }
-
-    public string? GetConVarsJson()
-    {
-        try
-        {
-            var p = _core.Memory.GetInterfaceByName("VEngineCvar007");
-            if (p == null) return null;
-            var buf = Marshal.AllocHGlobal(65536);
-            try { var len = EnumerateConVars((IntPtr)p.Value, buf, 65535); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
-            finally { Marshal.FreeHGlobal(buf); }
-        }
-        catch { return null; }
-    }
-
-    public string? GetCommandsJson()
-    {
-        try
-        {
-            var p = _core.Memory.GetInterfaceByName("VEngineCvar007");
-            if (p == null) return null;
-            var buf = Marshal.AllocHGlobal(65536);
-            try { var len = EnumerateCommands((IntPtr)p.Value, buf, 65535); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
-            finally { Marshal.FreeHGlobal(buf); }
-        }
-        catch { return null; }
-    }
-
-    public int UnlockAllConVars()
-    {
-        try
-        {
-            var p = _core.Memory.GetInterfaceByName("VEngineCvar007");
-            if (p == null) return 0;
-            return UnlockAll((IntPtr)p.Value);
-        }
-        catch { return 0; }
-    }
-
-    public string? GetStringTablesJson()
-    {
-        try
-        {
-            var p = _core.Memory.GetInterfaceByName("Source2EngineToServerStringTable001");
-            if (p == null) return null;
-            var buf = Marshal.AllocHGlobal(65536);
-            try { var len = EnumerateStringTables((IntPtr)p.Value, buf, 65535); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
-            finally { Marshal.FreeHGlobal(buf); }
-        }
-        catch { return null; }
     }
 }

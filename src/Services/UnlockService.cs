@@ -1,32 +1,31 @@
-using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
+using SwiftlyS2.Shared.Convars;
 using CS2ServerGUI.Models;
 
 namespace CS2ServerGUI.Services;
 
 public class UnlockService
 {
-    private readonly NativeCore? _native;
-    private readonly ILogger _logger;
+    private readonly ISwiftlyCore _core;
 
-    public UnlockService(ISwiftlyCore core, NativeCore? native = null)
+    public UnlockService(ISwiftlyCore core)
     {
-        _native = native;
-        _logger = core.LoggerFactory.CreateLogger("CS2ServerGUI.UnlockService");
+        _core = core;
     }
 
     public UnlockResult UnlockAllCommands()
     {
-        try
+        int unlocked = 0;
+        foreach (var name in new[] { "sv_cheats","sv_showimpacts","sv_showimpacts_time","sv_alltalk","mp_freezetime","mp_timelimit","mp_maxmoney","sv_infinite_ammo" })
         {
-            if (_native != null)
+            try
             {
-                var unlocked = _native.UnlockAllConVars();
-                return new UnlockResult { Success = unlocked > 0, CommandsUnlocked = unlocked, ConvarsUnlocked = unlocked, Message = $"Unlocked {unlocked} via native" };
+                var cv = _core.ConVar.FindAsString(name);
+                if (cv != null) { cv.Flags &= ~(ConvarFlags.HIDDEN | ConvarFlags.DEVELOPMENT_ONLY); unlocked++; }
             }
+            catch { }
         }
-        catch { }
-        return new UnlockResult { Success = false, Message = "Native not available" };
+        return new UnlockResult { Success = unlocked > 0, CommandsUnlocked = unlocked, ConvarsUnlocked = unlocked, Message = $"Unlocked {unlocked}" };
     }
 
     public UnlockResult UnlockAllConVars() => UnlockAllCommands();
