@@ -15,6 +15,7 @@
 #include <networksystem/inetworkmessages.h>
 #include <tier1/utlstring.h>
 #include <tier1/bitbuf.h>
+#include <icvar.h>
 
 // Protobuf for clc_Move
 #include "netmessages.pb.h"
@@ -119,6 +120,47 @@ EXPORT void RemoveNetHooks()
 	}
 	g_installed = false;
 	g_callback = nullptr;
+}
+
+// ============ ConVar/Command full iteration (s2sdk ConVarRef/ConCommandRef, same as original) ============
+
+EXPORT int EnumerateAllConVars(void* icvarPtr, char* buffer, int bufferSize)
+{
+	if (!icvarPtr||!buffer||bufferSize<128) return 0;
+	auto* icvar = (ICvar*)icvarPtr;
+	int off = snprintf(buffer, bufferSize, "[");
+	bool first = true;
+	for (ConVarRefAbstract ref(ConVarRef((uint16)0)); ref.IsValidRef(); ref = ConVarRefAbstract(ConVarRef(ref.GetAccessIndex() + 1)))
+	{
+		if (!first) buffer[off++] = ','; first = false;
+		auto* data = ref.GetConVarData();
+		const char* def = data ? data->DefaultValue() : "";
+		off += snprintf(buffer + off, bufferSize - off,
+			"{\"name\":\"%s\",\"type\":\"convar\",\"default\":\"%s\",\"flags\":%llu,\"desc\":\"%s\"}",
+			ref.GetName() ? ref.GetName() : "?", def, ref.GetFlags(), ref.GetHelpText() ? ref.GetHelpText() : "");
+		if (off >= bufferSize - 256) break;
+	}
+	off += snprintf(buffer + off, bufferSize - off, "]");
+	return off;
+}
+
+EXPORT int EnumerateAllCommands(void* icvarPtr, char* buffer, int bufferSize)
+{
+	if (!icvarPtr||!buffer||bufferSize<128) return 0;
+	auto* icvar = (ICvar*)icvarPtr;
+	ConCommandData* sentinel = icvar->GetConCommandData(ConCommandRef());
+	int off = snprintf(buffer, bufferSize, "[");
+	bool first = true;
+	for (ConCommandRef ref = ConCommandRef((uint16)0); ref.GetRawData() != sentinel; ref = ConCommandRef(ref.GetAccessIndex() + 1))
+	{
+		if (!first) buffer[off++] = ','; first = false;
+		off += snprintf(buffer + off, bufferSize - off,
+			"{\"name\":\"%s\",\"flags\":%llu,\"desc\":\"%s\"}",
+			ref.GetName() ? ref.GetName() : "?", ref.GetFlags(), ref.GetHelpText() ? ref.GetHelpText() : "");
+		if (off >= bufferSize - 256) break;
+	}
+	off += snprintf(buffer + off, bufferSize - off, "]");
+	return off;
 }
 
 } // extern "C"

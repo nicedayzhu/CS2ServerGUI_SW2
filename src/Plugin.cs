@@ -44,7 +44,7 @@ public partial class CS2ServerGUIPlugin : BasePlugin
         _entityBrowser = new EntityBrowserService(Core);
         _netMessageLogger = new NetMessageLoggerService(Core);
         _nativeCore = new NativeCore(Core, _netMessageLogger);
-        _conVarDumper = new ConVarDumperService(Core);
+        _conVarDumper = new ConVarDumperService(Core, _nativeCore);
         _unlockService = new UnlockService(Core);
 
         _nativeCore.Start();

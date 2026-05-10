@@ -10,14 +10,16 @@ namespace CS2ServerGUI.Services;
 public class ConVarDumperService
 {
     private readonly ISwiftlyCore _core;
+    private readonly NativeCore? _native;
     private readonly ILogger _log;
     private readonly ConcurrentDictionary<string, ConVarInfo> _conVars = new();
     private readonly ConcurrentDictionary<string, ConCommandInfo> _commands = new();
     private bool _listening;
 
-    public ConVarDumperService(ISwiftlyCore core)
+    public ConVarDumperService(ISwiftlyCore core, NativeCore? native = null)
     {
         _core = core;
+        _native = native;
         _log = core.LoggerFactory.CreateLogger("CS2ServerGUI.ConVarDumper");
     }
 
@@ -71,6 +73,23 @@ public class ConVarDumperService
 
     public List<ConVarInfo> GetAllConVars()
     {
+        // Try native full iteration first
+        var nativeJson = _native?.GetAllConVarsJson();
+        if (!string.IsNullOrEmpty(nativeJson) && nativeJson.Length > 4 && nativeJson != "[]")
+        {
+            var result = new List<ConVarInfo>();
+            try
+            {
+                using var doc = JsonDocument.Parse(nativeJson);
+                foreach (var item in doc.RootElement.EnumerateArray())
+                    result.Add(new ConVarInfo { Name = item.GetProperty("name").GetString() ?? "", Type = item.GetProperty("type").GetString() ?? "", DefaultValue = item.GetProperty("default").GetString() ?? "", Flags = FormatFromRaw(item.GetProperty("flags").GetUInt64()), Description = item.GetProperty("desc").GetString() ?? "" });
+                result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+                return result;
+            }
+            catch { }
+        }
+
+        // Fallback: event-accumulated list
         var list = _conVars.Values.ToList();
         list.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
         return list;
@@ -78,9 +97,41 @@ public class ConVarDumperService
 
     public List<ConCommandInfo> GetAllCommands()
     {
+        var nativeJson = _native?.GetAllCommandsJson();
+        if (!string.IsNullOrEmpty(nativeJson) && nativeJson.Length > 4 && nativeJson != "[]")
+        {
+            var result = new List<ConCommandInfo>();
+            try
+            {
+                using var doc = JsonDocument.Parse(nativeJson);
+                foreach (var item in doc.RootElement.EnumerateArray())
+                    result.Add(new ConCommandInfo { Name = item.GetProperty("name").GetString() ?? "", Flags = FormatFromRaw(item.GetProperty("flags").GetUInt64()), Description = item.GetProperty("desc").GetString() ?? "" });
+                result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+                return result;
+            }
+            catch { }
+        }
         var list = _commands.Values.ToList();
         list.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
         return list;
+    }
+
+    private static string FormatFromRaw(ulong flags)
+    {
+        var p = new List<string>();
+        if ((flags & 0x001) != 0) p.Add("LINKED");
+        if ((flags & 0x002) != 0) p.Add("DEVONLY");
+        if ((flags & 0x004) != 0) p.Add("GAMEDLL");
+        if ((flags & 0x008) != 0) p.Add("CLIENTDLL");
+        if ((flags & 0x010) != 0) p.Add("HIDDEN");
+        if ((flags & 0x020) != 0) p.Add("PROTECTED");
+        if ((flags & 0x040) != 0) p.Add("SPONLY");
+        if ((flags & 0x080) != 0) p.Add("ARCHIVE");
+        if ((flags & 0x100) != 0) p.Add("NOTIFY");
+        if ((flags & 0x4000) != 0) p.Add("CHEAT");
+        if ((flags & 0x2000) != 0) p.Add("REPLICATED");
+        if ((flags & 0x100000000) != 0) p.Add("DEFENSIVE");
+        return p.Count > 0 ? string.Join(" | ", p) : "NONE";
     }
 
     public static string FormatFlags(ConvarFlags flags)

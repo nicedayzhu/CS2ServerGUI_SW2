@@ -15,6 +15,12 @@ public sealed unsafe class NativeCore : IDisposable
     [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
     private static extern void RemoveNetHooks();
 
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int EnumerateAllConVars(IntPtr icvarPtr, IntPtr buffer, int bufferSize);
+
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int EnumerateAllCommands(IntPtr icvarPtr, IntPtr buffer, int bufferSize);
+
     private readonly ISwiftlyCore _core;
     private readonly NetMessageLoggerService _logger;
     private readonly ILogger _log;
@@ -45,6 +51,32 @@ public sealed unsafe class NativeCore : IDisposable
 
     public void Stop() { try { if (_installed) RemoveNetHooks(); } catch { } _installed = false; }
     public void Dispose() => Stop();
+
+    public string? GetAllConVarsJson()
+    {
+        try
+        {
+            var p = _core.Memory.GetInterfaceByName("VEngineCvar007");
+            if (p == null) return null;
+            var buf = Marshal.AllocHGlobal(131072);
+            try { var len = EnumerateAllConVars((IntPtr)p.Value, buf, 131071); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { return null; }
+    }
+
+    public string? GetAllCommandsJson()
+    {
+        try
+        {
+            var p = _core.Memory.GetInterfaceByName("VEngineCvar007");
+            if (p == null) return null;
+            var buf = Marshal.AllocHGlobal(131072);
+            try { var len = EnumerateAllCommands((IntPtr)p.Value, buf, 131071); return len > 0 ? Marshal.PtrToStringAnsi(buf, len) : "[]"; }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { return null; }
+    }
 
     private void OnMessage(int direction, int msgId, IntPtr namePtr, IntPtr dataPtr, int playerId, IntPtr senderNamePtr)
     {
