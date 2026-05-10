@@ -10,6 +10,7 @@
         "xmake build",
         "xmake build",
         "xmake build",
+        "xmake build",
         "xmake build"
     }
 }

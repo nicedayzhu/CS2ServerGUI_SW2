@@ -176,20 +176,29 @@ __declspec(dllexport) int UnlockAll(void* icvarPtr)
 __declspec(dllexport) int EnumerateStringTables(void* containerPtr, char* buffer, int bufferSize)
 {
 	if (!containerPtr || !buffer || bufferSize < 32) return 0;
-	auto findTable = VCall<void*(*)(void*,const char*)>(containerPtr, 5);
-	static const char* tables[] = {"userinfo","modelprecache","soundprecache","decalprecache",
-		"genericprecache","ParticleEffectNames","EffectDispatch","VguiScreen","Materials",
-		"SkyboxData","EntityNames","Scenes","animdata","CSWeaponData","WeaponNames",
-		"instancebaseline","lightstyles",nullptr};
+	auto findById = VCall<void*(*)(void*,int)>(containerPtr, 6); // GetTableById vtable index 6
+	auto getNumTables = VCall<int(*)(void*)>(containerPtr, 4);  // GetNumTables vtable index 4 (approx)
 	
+	int maxTables = 64; // safety limit
 	int off = snprintf(buffer, bufferSize, "[");
-	for (int i = 0; tables[i]; i++) {
-		void* t = findTable(containerPtr, tables[i]);
-		if (!t) continue;
-		int id = *(int*)((uint8_t*)t + 8), num = *(int*)((uint8_t*)t + 16);
-		if (off > 1) buffer[off++] = ',';
+	bool first = true;
+
+	// Try by ID enumeration (IDs are usually contiguous from 0)
+	for (int id = 0; id < maxTables; id++)
+	{
+		void* table = findById(containerPtr, id);
+		if (!table) continue;
+		
+		int num = *(int*)((uint8_t*)table + 16);
+		const char* name = *(const char**)((uint8_t*)table + 0); // vtable+0 then name at offset
+		// Read table name from the object (offset varies, try common offsets)
+		if (!name) name = *(const char**)((uint8_t*)table + 32);
+		if (!name) name = "?";
+		
+		if (!first) { buffer[off++] = ','; }
+		first = false;
 		off += snprintf(buffer + off, bufferSize - off,
-			"{\"id\":%d,\"name\":\"%s\",\"numStrings\":%d}", id, tables[i], num);
+			"{\"id\":%d,\"name\":\"%s\",\"numStrings\":%d}", id, name, num);
 		if (off >= bufferSize - 256) break;
 	}
 	off += snprintf(buffer + off, bufferSize - off, "]");

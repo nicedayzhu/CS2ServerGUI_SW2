@@ -1,15 +1,26 @@
 {
+    find_program_msvc_arch_x64_plat_windows_checktoolcxx = {
+        ["cl.exe"] = [[C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.50.35717\bin\HostX64\x64\cl.exe]]
+    },
+    ["lib.detect.has_flags"] = {
+        ["windows_x64_c:\\program files\\microsoft visual studio\\18\\community\\vc\\tools\\msvc\\14.50.35717\\bin\\hostx64\\x64\\cl.exe__cxx_cxflags_-nologo_-std:c++20"] = true,
+        ["windows_x64_c:\\program files\\microsoft visual studio\\18\\community\\vc\\tools\\msvc\\14.50.35717\\bin\\hostx64\\x64\\cl.exe__cxx_cxflags_-nologo_-FS -Fd"] = true,
+        ["windows_x64_c:\\program files\\microsoft visual studio\\18\\community\\vc\\tools\\msvc\\14.50.35717\\bin\\hostx64\\x64\\cl.exe__cxx_cxflags_-nologo_cl_sourceDependencies"] = true
+    },
+    find_program_msvc_arch_x64_plat_windows_checktoolsh = {
+        ["link.exe"] = [[C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.50.35717\bin\HostX64\x64\link.exe]]
+    },
+    find_program_msvc_arch_x64_plat_windows_checktoolcc = {
+        ["cl.exe"] = [[C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.50.35717\bin\HostX64\x64\cl.exe]]
+    },
+    find_programver = {
+        ["C:\\Program Files\\dotnet\\dotnet.exe"] = "10.0.107"
+    },
+    find_program_msvc_arch_x64_plat_windows_checktoolld = {
+        ["link.exe"] = [[C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.50.35717\bin\HostX64\x64\link.exe]]
+    },
     ["detect.sdks.find_dotnet"] = {
         dotnet = {
-            netfxsdk = {
-                sdkdir = [[C:\Program Files (x86)\Windows Kits\NETFXSDK]],
-                libdir = [[C:\Program Files (x86)\Windows Kits\NETFXSDK\4.8\Lib]],
-                includedir = [[C:\Program Files (x86)\Windows Kits\NETFXSDK\4.8\Include]],
-                sdkver = "4.8"
-            },
-            version = "10.0.107",
-            sdkver = "10.0.107",
-            sdkdir = [[C:\Program Files\dotnet\sdk\10.0.107]],
             runtimes = {
                 {
                     name = "Microsoft.AspNetCore.App",
@@ -80,48 +91,37 @@
                     version = "10.0.7"
                 }
             },
+            netfxsdk = {
+                sdkver = "4.8",
+                includedir = [[C:\Program Files (x86)\Windows Kits\NETFXSDK\4.8\Include]],
+                libdir = [[C:\Program Files (x86)\Windows Kits\NETFXSDK\4.8\Lib]],
+                sdkdir = [[C:\Program Files (x86)\Windows Kits\NETFXSDK]]
+            },
+            sdkdir = [[C:\Program Files\dotnet\sdk\10.0.107]],
+            version = "10.0.107",
             sdks = {
                 {
-                    version = "8.0.206",
-                    directory = [[C:\Program Files\dotnet\sdk\8.0.206]]
+                    directory = [[C:\Program Files\dotnet\sdk\8.0.206]],
+                    version = "8.0.206"
                 },
                 {
-                    version = "10.0.102",
-                    directory = [[C:\Program Files\dotnet\sdk\10.0.102]]
+                    directory = [[C:\Program Files\dotnet\sdk\10.0.102]],
+                    version = "10.0.102"
                 },
                 {
-                    version = "10.0.107",
-                    directory = [[C:\Program Files\dotnet\sdk\10.0.107]]
+                    directory = [[C:\Program Files\dotnet\sdk\10.0.107]],
+                    version = "10.0.107"
                 }
             },
+            sdkver = "10.0.107",
             bindir = [[C:\Program Files\dotnet]]
         }
     },
-    find_programver = {
-        ["C:\\Program Files\\dotnet\\dotnet.exe"] = "10.0.107"
-    },
-    ["lib.detect.has_flags"] = {
-        ["windows_x64_c:\\program files\\microsoft visual studio\\18\\community\\vc\\tools\\msvc\\14.50.35717\\bin\\hostx64\\x64\\cl.exe__cxx_cxflags_-nologo_-std:c++20"] = true,
-        ["windows_x64_c:\\program files\\microsoft visual studio\\18\\community\\vc\\tools\\msvc\\14.50.35717\\bin\\hostx64\\x64\\cl.exe__cxx_cxflags_-nologo_-FS -Fd"] = true,
-        ["windows_x64_c:\\program files\\microsoft visual studio\\18\\community\\vc\\tools\\msvc\\14.50.35717\\bin\\hostx64\\x64\\cl.exe__cxx_cxflags_-nologo_cl_sourceDependencies"] = true
-    },
     find_program = {
-        nim = false,
-        ["C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.50.35717\\bin\\HostX64\\x64\\cl.exe"] = [[c:\program files\microsoft visual studio\18\community\vc\tools\msvc\14.50.35717\bin\hostx64\x64\cl.exe]],
-        dotnet = [[C:\Program Files\dotnet\dotnet.exe]],
         ["cl.exe"] = [[C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.50.35717\bin\HostX64\x64\cl.exe]],
-        zig = false
-    },
-    find_program_msvc_arch_x64_plat_windows_checktoolcxx = {
-        ["cl.exe"] = [[C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.50.35717\bin\HostX64\x64\cl.exe]]
-    },
-    find_program_msvc_arch_x64_plat_windows_checktoolcc = {
-        ["cl.exe"] = [[C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.50.35717\bin\HostX64\x64\cl.exe]]
-    },
-    find_program_msvc_arch_x64_plat_windows_checktoolsh = {
-        ["link.exe"] = [[C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.50.35717\bin\HostX64\x64\link.exe]]
-    },
-    find_program_msvc_arch_x64_plat_windows_checktoolld = {
-        ["link.exe"] = [[C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.50.35717\bin\HostX64\x64\link.exe]]
+        dotnet = [[C:\Program Files\dotnet\dotnet.exe]],
+        zig = false,
+        ["C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.50.35717\\bin\\HostX64\\x64\\cl.exe"] = [[c:\program files\microsoft visual studio\18\community\vc\tools\msvc\14.50.35717\bin\hostx64\x64\cl.exe]],
+        nim = false
     }
 }
