@@ -41,15 +41,21 @@ public partial class CS2ServerGUIPlugin : BasePlugin
 
         Logger.LogInformation("CS2ServerGUI loading... (hotReload={HotReload})", hotReload);
 
-        _entityBrowser = new EntityBrowserService(Core, _nativeCore);
         _netMessageLogger = new NetMessageLoggerService(Core);
         _nativeCore = new NativeCore(Core, _netMessageLogger);
+        _entityBrowser = new EntityBrowserService(Core, _nativeCore);
         _conVarDumper = new ConVarDumperService(Core, _nativeCore);
         _unlockService = new UnlockService(Core, _nativeCore);
 
-        _nativeCore.Start();
-
+        // Vtable hooks disabled; event logger shows game activity via SwiftlyS2 events
         _conVarDumper.StartListening();
+
+        Core.Event.OnClientConnected += (@event) =>
+            _netMessageLogger!.LogIncomingMessage("player_connect", "playerId=" + @event.PlayerId, @event.PlayerId, "");
+        Core.Event.OnClientPutInServer += (@event) =>
+            _netMessageLogger!.LogIncomingMessage("player_join", "playerId=" + @event.PlayerId, @event.PlayerId, "");
+        Core.Event.OnClientDisconnected += (@event) =>
+            _netMessageLogger!.LogIncomingMessage("player_disconnect", "slot=" + @event.PlayerId, @event.PlayerId, "");
 
         Core.Event.OnMapLoad += (@event) => { CurrentMapName = @event.MapName; };
 
@@ -71,6 +77,21 @@ public partial class CS2ServerGUIPlugin : BasePlugin
             Config.BindAddress, Config.Port);
     }
 
+    private void RegisterCommands()
+    {
+        Core.Command.RegisterCommand("cs2gui_reload", ctx =>
+        {
+            LoadConfig();
+            ctx.Reply($"Config reloaded. Port: {Config.Port}");
+        });
+
+        Core.Command.RegisterCommand("cs2gui_clear_events", ctx =>
+        {
+            _netMessageLogger?.Clear();
+            ctx.Reply("Event log cleared.");
+        });
+    }
+
     public override void Unload()
     {
         Logger.LogInformation("CS2ServerGUI unloading...");
@@ -87,14 +108,11 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     {
         var configPath = Path.Combine(Core.PluginPath, "config.jsonc");
 
-        // Copy template on first run
         if (!File.Exists(configPath))
         {
             var templatePath = Path.Combine(Core.PluginPath, "resources", "templates", "config.jsonc");
             if (File.Exists(templatePath))
-            {
                 File.Copy(templatePath, configPath);
-            }
         }
         try
         {
@@ -109,21 +127,6 @@ public partial class CS2ServerGUIPlugin : BasePlugin
             Logger.LogWarning(ex, "Failed to load config, using defaults");
             Config = new PluginConfig();
         }
-    }
-
-    private void RegisterCommands()
-    {
-        Core.Command.RegisterCommand("cs2gui_reload", ctx =>
-        {
-            LoadConfig();
-            ctx.Reply($"Config reloaded. Port: {Config.Port}");
-        });
-
-        Core.Command.RegisterCommand("cs2gui_clear_events", ctx =>
-        {
-            _netMessageLogger?.Clear();
-            ctx.Reply("Event log cleared.");
-        });
     }
 }
 
