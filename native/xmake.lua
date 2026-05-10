@@ -25,12 +25,22 @@ target("CS2ServerGUICore")
         SDK_PATH .. "/thirdparty/protobuf-3.21.8/src",
         PROTO_PATH,
     })
-    add_linkdirs({
-        SDK_PATH .. "/lib/public/win64",
-    })
-    add_links({
-        SDK_PATH .. "/lib/public/win64/2015/libprotobuf.lib",
-        SDK_PATH .. "/lib/public/win64/tier0.lib",
-        SDK_PATH .. "/lib/public/win64/tier1.lib",
-        SDK_PATH .. "/lib/public/win64/interfaces.lib",
-    })
+    if is_plat("windows") then
+        add_linkdirs({ SDK_PATH .. "/lib/public/win64" })
+        add_links({
+            SDK_PATH .. "/lib/public/win64/2015/libprotobuf.lib",
+            SDK_PATH .. "/lib/public/win64/tier0.lib",
+            SDK_PATH .. "/lib/public/win64/tier1.lib",
+            SDK_PATH .. "/lib/public/win64/interfaces.lib",
+        })
+    else
+        add_linkdirs({ SDK_PATH .. "/lib/linux64" })
+        add_links({
+            SDK_PATH .. "/lib/linux64/release/libprotobuf.a",
+            SDK_PATH .. "/lib/linux64/libtier0.so",
+            SDK_PATH .. "/lib/linux64/tier1.a",
+            SDK_PATH .. "/lib/linux64/interfaces.a",
+        })
+        add_cxflags("-fPIC")
+        add_ldflags("-Wl,--exclude-libs,ALL")
+    end

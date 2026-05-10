@@ -13,22 +13,22 @@ public sealed unsafe class NativeCore : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void NetMsgCallback(int direction, int msgId, IntPtr namePtr, IntPtr dataPtr, int playerId, IntPtr senderNamePtr);
 
-    [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
     private static extern int InstallNetHooks(IntPtr filterVTable, IntPtr sendNetVTable, NetMsgCallback callback);
 
-    [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
     private static extern void RemoveNetHooks();
 
-    [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
     private static extern int EnumerateConVars(IntPtr icvarPtr, IntPtr buffer, int bufferSize);
 
-    [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
     private static extern int EnumerateCommands(IntPtr icvarPtr, IntPtr buffer, int bufferSize);
 
-    [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
     private static extern int UnlockAll(IntPtr icvarPtr);
 
-    [DllImport("CS2ServerGUICore.dll", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport("CS2ServerGUICore", CallingConvention = CallingConvention.Cdecl)]
     private static extern int EnumerateStringTables(IntPtr containerPtr, IntPtr buffer, int bufferSize);
 
     private readonly ISwiftlyCore _core;

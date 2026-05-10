@@ -17,3 +17,6 @@ Thumbs.db
 # Misc
 Copied
 *.zip
+*.dll
+*.so
+*.dylib
