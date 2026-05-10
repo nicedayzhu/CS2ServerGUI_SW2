@@ -1,72 +1,106 @@
 /**
- * CS2ServerGUI Native Companion DLL — minimal version
- * Only handles vtable hook for CServerSideClient
- * No SDK dependency. All enumeration done in C#.
+ * CS2ServerGUI Native Companion DLL
+ * Provides CServerSideClient vtable hooks with protobuf message content via s2sdk.
+ * ICvar/StringTable/Unlock all handled in C# via SwiftlyS2 APIs.
  */
-#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #define EXPORT __declspec(dllexport)
-#define vp_protect(addr,size,old) do { VirtualProtect(addr,size,PAGE_READWRITE,old); } while(0)
-#else
-#include <unistd.h>
-#include <sys/mman.h>
-#define EXPORT __attribute__((visibility("default")))
-inline void vp_protect(void* addr, size_t size) {
-    uintptr_t page = (uintptr_t)addr & ~((uintptr_t)sysconf(_SC_PAGESIZE)-1);
-    mprotect((void*)page, size + ((uintptr_t)addr - page), PROT_READ|PROT_WRITE);
-}
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+// s2sdk — only for net message parsing
+#include <networksystem/inetworkmessages.h>
+#include <tier1/utlstring.h>
+#include <tier1/bitbuf.h>
+
+// Protobuf for clc_Move
+#include "netmessages.pb.h"
+#include "usercmd.pb.h"
+#include "cs_usercmd.pb.h"
+
+#ifndef FCVAR_DEVELOPMENT_ONLY
+#define FCVAR_DEVELOPMENT_ONLY (1ULL << 1)
 #endif
 
 extern "C" {
 
 typedef void (*NetMsgCallback)(int direction, int msgId, const char* name, const char* data, int playerId, const char* senderName);
 
-static struct { void* entry; void* original; DWORD oldProt; } g_filterHook, g_sendHook;
+struct VTableHook { void* entry; void* original; DWORD oldProt; };
+static VTableHook g_filterHook, g_sendHook;
 static NetMsgCallback g_callback;
 static bool g_installed;
 
-// CNetMessage offset: msgId at +16, sender name at +64 of pNetChan
+// ============ Net message hooks (s2sdk types, same logic as original CS2ServerGUI) ============
+
 static bool Hook_FilterMessage(void* pThis, void* pMsg, void* pNetChan)
 {
-	int msgId = *(int*)((uint8_t*)pMsg + 16);
-	char sender[128] = {};
-	void* namePtr = *(void**)((uint8_t*)pNetChan + 64);
-	if (namePtr) {
-		for (int i = 0; i < 127; i++) { char c = ((const char*)namePtr)[i]; if (!c) break; sender[i] = c; }
+	auto* pData = (CNetMessage*)pMsg;
+	auto* info = pData->GetNetMessage()->GetNetMessageInfo();
+	int msgId = info->m_MessageId;
+	char nameBuf[128] = {}, dataBuf[4096] = {};
+
+	strncpy(nameBuf, info->m_pBinding->GetName(), 127);
+
+	if (msgId == 17) // clc_Move: parse CSGOUserCmdPB
+	{
+		auto* msg = pData->ToPB<CCLCMsg_Move>();
+		if (msg && msg->has_data()) {
+			CSGOUserCmdPB userCmd;
+			userCmd.ParseFromArray(msg->data().data(), msg->data().size());
+			strncpy(dataBuf, userCmd.DebugString().c_str(), 4095);
+		}
 	}
-	if (g_callback) g_callback(0, msgId, "", "", 0, sender);
+	else
+	{
+		CUtlString str;
+		info->m_pBinding->ToString(pData, str);
+		strncpy(dataBuf, str.String(), 4095);
+	}
+
+	char senderBuf[128] = {};
+	void* namePtr = *(void**)((uint8_t*)pNetChan + 64);
+	if (namePtr) strncpy(senderBuf, (const char*)namePtr, 127);
+
+	if (g_callback) g_callback(0, msgId, nameBuf, dataBuf, 0, senderBuf);
 	auto orig = (bool(*)(void*,void*,void*))g_filterHook.original;
 	return orig ? orig(pThis, pMsg, pNetChan) : true;
 }
 
 static bool Hook_SendNetMessage(void* pThis, void* pMsg, int bufType)
 {
-	int msgId = *(int*)((uint8_t*)pMsg + 16);
-	if (g_callback) g_callback(1, msgId, "", "", 0, "");
+	auto* pData = (CNetMessage*)pMsg;
+	auto* info = pData->GetNetMessage()->GetNetMessageInfo();
+	char nameBuf[128] = {}, dataBuf[4096] = {};
+	strncpy(nameBuf, info->m_pBinding->GetName(), 127);
+	CUtlString str;
+	info->m_pBinding->ToString(pData, str);
+	strncpy(dataBuf, str.String(), 4095);
+	if (g_callback) g_callback(1, info->m_MessageId, nameBuf, dataBuf, 0, "");
 	auto orig = (bool(*)(void*,void*,int))g_sendHook.original;
 	return orig ? orig(pThis, pMsg, bufType) : true;
+}
+
+// ============ VTable patching ============
+
+static void patchEntry(VTableHook* h, void* vt, int idx, void* hook)
+{
+	h->entry = (void**)((uint8_t*)vt + idx * sizeof(void*));
+	h->original = *(void**)h->entry;
+	VirtualProtect(h->entry, 8, PAGE_READWRITE, &h->oldProt);
+	*(void**)h->entry = hook;
+	VirtualProtect(h->entry, 8, h->oldProt, &h->oldProt);
 }
 
 EXPORT int InstallNetHooks(void* filterVTable, void* sendNetVTable, NetMsgCallback cb)
 {
 	if (g_installed) return 0;
 	g_callback = cb;
-
-	if (filterVTable) {
-		g_filterHook.entry = (void**)((uint8_t*)filterVTable);
-		g_filterHook.original = *(void**)g_filterHook.entry;
-		vp_protect(g_filterHook.entry, 8, &g_filterHook.oldProt);
-		*(void**)g_filterHook.entry = (void*)Hook_FilterMessage;
-		VirtualProtect(g_filterHook.entry, 8, g_filterHook.oldProt, &g_filterHook.oldProt);
-	}
-	if (sendNetVTable) {
-		g_sendHook.entry = (void**)((uint8_t*)sendNetVTable + 15 * sizeof(void*));
-		g_sendHook.original = *(void**)g_sendHook.entry;
-		vp_protect(g_sendHook.entry, 8, &g_sendHook.oldProt);
-		*(void**)g_sendHook.entry = (void*)Hook_SendNetMessage;
-		VirtualProtect(g_sendHook.entry, 8, g_sendHook.oldProt, &g_sendHook.oldProt);
-	}
+	if (filterVTable) patchEntry(&g_filterHook, filterVTable, 0, (void*)Hook_FilterMessage);
+	if (sendNetVTable) patchEntry(&g_sendHook, sendNetVTable, 15, (void*)Hook_SendNetMessage);
 	g_installed = true;
 	return 1;
 }
@@ -74,9 +108,14 @@ EXPORT int InstallNetHooks(void* filterVTable, void* sendNetVTable, NetMsgCallba
 EXPORT void RemoveNetHooks()
 {
 	if (!g_installed) return;
-	void* hooks[2][2] = {{g_filterHook.entry, g_filterHook.original}, {g_sendHook.entry, g_sendHook.original}};
+	VTableHook* hooks[] = {&g_filterHook, &g_sendHook};
 	for (int i = 0; i < 2; i++) {
-		if (hooks[i][1]) { DWORD old; VirtualProtect(hooks[i][0], 8, PAGE_READWRITE, &old); *(void**)hooks[i][0] = hooks[i][1]; VirtualProtect(hooks[i][0], 8, old, &old); }
+		if (hooks[i]->original) {
+			DWORD old;
+			VirtualProtect(hooks[i]->entry, 8, PAGE_READWRITE, &old);
+			*(void**)hooks[i]->entry = hooks[i]->original;
+			VirtualProtect(hooks[i]->entry, 8, old, &old);
+		}
 	}
 	g_installed = false;
 	g_callback = nullptr;

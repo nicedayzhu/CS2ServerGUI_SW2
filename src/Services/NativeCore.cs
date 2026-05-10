@@ -1,15 +1,11 @@
-using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
-using SwiftlyS2.Shared.NetMessages;
 
 namespace CS2ServerGUI.Services;
 
 public sealed unsafe class NativeCore : IDisposable
 {
-    private static readonly Dictionary<int, string> MsgIdToName = new();
-
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void NetMsgCallback(int direction, int msgId, IntPtr namePtr, IntPtr dataPtr, int playerId, IntPtr senderNamePtr);
 
@@ -25,29 +21,7 @@ public sealed unsafe class NativeCore : IDisposable
     private bool _installed;
     private NetMsgCallback? _cb;
 
-    static NativeCore() { BuildMessageMap(); }
-
-    private static void BuildMessageMap()
-    {
-        try
-        {
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-                foreach (var t in asm.GetTypes())
-                    foreach (var iface in t.GetInterfaces())
-                    {
-                        if (!iface.IsGenericType || iface.GetGenericTypeDefinition() != typeof(INetMessage<>)) continue;
-                        try
-                        {
-                            var id = (int?)iface.GetProperty("MessageId", BindingFlags.Static | BindingFlags.Public)?.GetValue(null);
-                            var name = (string?)iface.GetProperty("MessageName", BindingFlags.Static | BindingFlags.Public)?.GetValue(null);
-                            if (id.HasValue && !string.IsNullOrEmpty(name) && !MsgIdToName.ContainsKey(id.Value))
-                                MsgIdToName[id.Value] = name;
-                        }
-                        catch { }
-                    }
-        }
-        catch { }
-    }
+    static NativeCore() { }
 
     public NativeCore(ISwiftlyCore core, NetMessageLoggerService logger)
     {
@@ -63,7 +37,7 @@ public sealed unsafe class NativeCore : IDisposable
             if (vt == null) { _log.LogWarning("CServerSideClient vtable not found"); return false; }
             _cb = OnMessage;
             _installed = InstallNetHooks(vt.Value, vt.Value, _cb) != 0;
-            _log.LogInformation("Net hooks installed={I} (msg map: {N})", _installed, MsgIdToName.Count);
+            _log.LogInformation("Net hooks installed={I}", _installed);
             return _installed;
         }
         catch (Exception ex) { _log.LogWarning(ex, "Hook install failed"); return false; }
@@ -76,13 +50,13 @@ public sealed unsafe class NativeCore : IDisposable
     {
         try
         {
-            var msgName = MsgIdToName.TryGetValue(msgId, out var n) ? n : $"netmsg_{msgId}";
+            var name = namePtr != IntPtr.Zero ? (Marshal.PtrToStringAnsi(namePtr) ?? $"netmsg_{msgId}") : $"netmsg_{msgId}";
+            var data = dataPtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(dataPtr) ?? "" : "";
             var sender = senderNamePtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(senderNamePtr) ?? "" : "";
-            var data = $"[msgId={msgId}]";
             if (direction == 0)
-                _logger.LogIncomingMessage(msgName, data, playerId, sender);
+                _logger.LogIncomingMessage(name, data, playerId, sender);
             else
-                _logger.LogOutgoingMessage(msgName, data, playerId);
+                _logger.LogOutgoingMessage(name, data, playerId);
         }
         catch { }
     }
