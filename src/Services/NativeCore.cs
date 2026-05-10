@@ -98,7 +98,7 @@ public sealed unsafe class NativeCore : IDisposable
         try
         {
             var msgName = MsgIdToName.TryGetValue(msgId, out var n) ? n : $"netmsg_{msgId}";
-            var data = dataPtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(dataPtr) ?? "" : "";
+            var data = dataPtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(dataPtr) ?? "" : $"[msgId={msgId}]";
             var sender = senderNamePtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(senderNamePtr) ?? "" : "";
             if (direction == 0)
                 _logger.LogIncomingMessage(msgName, data, playerId, sender);

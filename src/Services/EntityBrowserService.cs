@@ -27,22 +27,33 @@ public class EntityBrowserService
             foreach (var entity in entities)
             {
                 if (!entity.IsValid) continue;
-                var className = GetClassName(entity);
-                result.Add(new EntityInfo { Index = idx++, Serial = 0, Handle = $"0x{(long)entity.Address:X}", ClassName = className, DesignerName = className, EntityPtr = $"0x{(long)entity.Address:X}" });
+                var vtableName = GetClassName(entity);
+                var designerName = GetDesignerName(entity);
+                var addr = (long)entity.Address;
+                result.Add(new EntityInfo { Index = idx++, Serial = 0, Handle = $"0x{addr:X}", ClassName = vtableName, DesignerName = designerName, EntityPtr = $"0x{addr:X}" });
             }
         }
         catch (Exception ex) { _logger.LogWarning(ex, "Error enumerating entities"); }
         return result;
     }
 
-    public List<SchemaFieldInfo> GetEntityFields(uint entityIndex)
+    public List<SchemaFieldInfo> GetEntityFields(uint listIndex)
     {
         var result = new List<SchemaFieldInfo>();
         try
         {
-            var entity = _core.EntitySystem.GetEntityByIndex(entityIndex);
-            if (entity == null) return result;
-            result.AddRange(GetFieldsFromEntity(entity, entity.Address, 0));
+            // Use list index to find the entity by iterating again
+            var entities = _core.EntitySystem.GetAllEntities();
+            uint idx = 0;
+            foreach (var entity in entities)
+            {
+                if (!entity.IsValid) continue;
+                if (idx++ == listIndex)
+                {
+                    result.AddRange(GetFieldsFromEntity(entity, entity.Address, 0));
+                    break;
+                }
+            }
         }
         catch (Exception ex) { _logger.LogWarning(ex, "Error getting entity fields"); }
         return result;
@@ -57,6 +68,18 @@ public class EntityBrowserService
         }
         catch { }
         return entity.GetType().Name;
+    }
+
+    private string GetDesignerName(SwiftlyS2.Shared.SchemaDefinitions.CEntityInstance entity)
+    {
+        try
+        {
+            var ident = entity.Entity;
+            if (ident != null && !string.IsNullOrEmpty(ident.DesignerName))
+                return ident.DesignerName;
+        }
+        catch { }
+        return GetClassName(entity);
     }
 
     private List<SchemaFieldInfo> GetFieldsFromEntity(object entity, IntPtr baseAddress, int depth)

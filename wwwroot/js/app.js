@@ -242,6 +242,7 @@ function renderEntityList() {
       <td>${++idx}</td>
       <td>${ent.index}</td>
       <td>${esc(ent.className)}</td>
+      <td>${esc(ent.designerName)}</td>
     </tr>`;
   }
   tbody.innerHTML = html;

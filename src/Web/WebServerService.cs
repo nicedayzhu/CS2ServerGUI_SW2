@@ -309,9 +309,9 @@ public sealed class WebServerService : IDisposable
     {
         _getRoutes["/api/status"] = _ => Task.FromResult<object?>(SafeCall(() => _entityBrowser.GetServerStatus()));
         _getRoutes["/api/entities"] = _ => Task.FromResult<object?>(SafeCall(() => _entityBrowser.GetAllEntities()));
-        _getRoutes["/api/entities/{index:int}"] = req =>
+        _getRoutes["/api/entities/{idx:int}"] = req =>
         {
-            var idxStr = req.RouteParams.GetValueOrDefault("index", "0");
+            var idxStr = req.RouteParams.GetValueOrDefault("idx", "0");
             return Task.FromResult<object?>(uint.TryParse(idxStr, out var idx)
                 ? SafeCall(() => _entityBrowser.GetEntityFields(idx))
                 : new List<SchemaFieldInfo>());
