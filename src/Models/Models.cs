@@ -66,6 +66,9 @@ public sealed class PlayerInfo
 
     [JsonPropertyName("isFakeClient")]
     public bool IsFakeClient { get; set; }
+
+    [JsonPropertyName("controllerPtr")]
+    public string ControllerPtr { get; set; } = "";
 }
 
 public sealed class StringTableInfo

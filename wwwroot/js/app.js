@@ -290,14 +290,42 @@ function renderEntityFields(fields) {
   let html = '';
   for (const f of fields || []) {
     const netMark = f.isNetworked ? ' [net]' : '';
-    html += `<tr>
-      <td>${esc(f.name)}${netMark}</td>
+    const hasKids = f.children && f.children.length > 0;
+    const rowId = 'ef' + (Math.random() * 1e6 | 0);
+    const expandIcon = hasKids ? '<span class="expand-toggle" data-row="' + rowId + '">+</span> ' : '';
+    html += `<tr id="${rowId}" class="${hasKids ? 'has-children' : ''}" data-children-expanded="0">
+      <td>${expandIcon}${esc(f.name)}${netMark}</td>
       <td>${esc(f.type)}</td>
       <td>${f.offset || 0}</td>
       <td class="field-value">${esc(f.value)}</td>
     </tr>`;
+    if (hasKids) {
+      for (const c of f.children) {
+        html += `<tr class="child-row child-of-${rowId}" style="display:none">
+          <td style="padding-left:24px">${esc(c.name)}</td>
+          <td>${esc(c.type)}</td>
+          <td>${c.offset || 0}</td>
+          <td class="field-value">${esc(c.value)}</td>
+        </tr>`;
+      }
+    }
   }
   tbody.innerHTML = html;
+
+  tbody.querySelectorAll('.expand-toggle').forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const rowId = el.dataset.row;
+      const parent = document.getElementById(rowId);
+      if (!parent) return;
+      const isExpanded = parent.dataset.childrenExpanded === '1';
+      parent.dataset.childrenExpanded = isExpanded ? '0' : '1';
+      el.textContent = isExpanded ? '+' : '-';
+      tbody.querySelectorAll('.child-of-' + rowId).forEach(r => {
+        r.style.display = isExpanded ? 'none' : '';
+      });
+    });
+  });
 }
 
 function renderPlayerList(players) {
@@ -306,7 +334,8 @@ function renderPlayerList(players) {
 
   let html = '';
   for (const p of players || []) {
-    html += `<tr>
+    const ptr = esc(p.controllerPtr || '');
+    html += `<tr data-ptr="${ptr}">
       <td>${p.slot}</td>
       <td>${p.userId}</td>
       <td>${esc(p.name)}</td>
@@ -317,11 +346,18 @@ function renderPlayerList(players) {
   tbody.innerHTML = html;
 
   tbody.querySelectorAll('tr').forEach(row => {
-    row.addEventListener('click', () => {
-      const idx = parseInt(row.cells[1].textContent);
-      if (idx >= 0) {
+    row.addEventListener('click', async () => {
+      const ptr = row.dataset.ptr;
+      if (ptr) {
+        selectedEntityPtr = ptr;
         document.querySelector('[data-panel="entity-browser"]').checked = true;
         document.getElementById('panel-entity-browser').style.display = '';
+        renderEntityList();
+        try {
+          const resp = await fetch('/api/entity/' + ptr);
+          const fields = await resp.json();
+          renderEntityFields(fields);
+        } catch(e) {}
       }
     });
   });

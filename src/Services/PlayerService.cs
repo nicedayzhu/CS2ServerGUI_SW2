@@ -36,7 +36,10 @@ public class PlayerService
                     SteamId64 = player.SteamID,
                     State = GetConnectionState(player),
                     EntityIndex = (int?)player.Controller?.Entity?.NameStringTableIndex ?? -1,
-                    IsFakeClient = player.IsFakeClient
+                    IsFakeClient = player.IsFakeClient,
+                    ControllerPtr = player.Controller?.Entity != null
+                        ? $"0x{(long)player.Controller.Entity.Address:X}"
+                        : ""
                 });
             }
         }

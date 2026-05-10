@@ -129,3 +129,7 @@ pre#event-detail {
 
 .dir-in { color: var(--green); }
 .dir-out { color: var(--yellow); }
+
+.expand-toggle { cursor: pointer; color: var(--accent); font-weight: bold; user-select: none; margin-right: 2px; }
+tr.has-children { cursor: pointer; }
+tr.child-row td { font-size: 12px; color: var(--text2); }
