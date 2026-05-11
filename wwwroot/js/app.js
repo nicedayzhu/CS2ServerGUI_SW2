@@ -282,12 +282,12 @@ function renderEntityList() {
   if (!tbody) return;
 
   let html = '';
-  let idx = 0;
   for (const ent of entities) {
     if (entityFilterText && !ent.className.toLowerCase().includes(entityFilterText)) continue;
     const sel = ent.entityPtr === selectedEntityPtr ? ' selected' : '';
+    const idx = ent.index || 0;
     html += `<tr class="${sel}" data-ptr="${ent.entityPtr}">
-      <td>${++idx}</td>
+      <td>${idx}</td>
       <td>${esc(ent.className)}</td>
       <td>${esc(ent.designerName)}</td>
     </tr>`;
@@ -360,32 +360,26 @@ function renderPlayerList(players) {
 
   let html = '';
   for (const p of players || []) {
-    const ptr = esc(p.controllerPtr || '');
+    const ctrlIdx = p.controllerIndex || 0;
+    const pawnIdx = p.pawnIndex || 0;
+    const ctrlPtr = esc(p.controllerPtr || '');
+    const pawnPtr = esc(p.pawnPtr || '');
     const pname = esc(p.name || '');
-    html += `<tr data-ptr="${ptr}" data-pname="${pname}">
+    html += `<tr data-ctrlptr="${ctrlPtr}" data-pawnptr="${pawnPtr}" data-pname="${pname}">
       <td>${p.slot}</td>
       <td>${p.userId}</td>
       <td>${pname}</td>
       <td>${p.steamId64}</td>
       <td>${esc(p.state)}</td>
+      <td>${ctrlIdx}</td>
+      <td>${pawnIdx}</td>
     </tr>`;
   }
   tbody.innerHTML = html;
 
   tbody.querySelectorAll('tr').forEach(row => {
     row.addEventListener('click', async () => {
-      var ptr = row.dataset.ptr;
-      if (!ptr) {
-        const pname = row.dataset.pname || '';
-        const entities = window._entities || [];
-        for (const ent of entities) {
-          if (ent.className && (ent.className.toLowerCase().indexOf('player_controller') !== -1 ||
-              ent.className.toLowerCase().indexOf(pname.toLowerCase()) !== -1)) {
-            ptr = ent.entityPtr;
-            break;
-          }
-        }
-      }
+      var ptr = row.dataset.ctrlptr;
       if (ptr) {
         selectedEntityPtr = ptr;
         document.querySelector('[data-panel="entity-browser"]').checked = true;

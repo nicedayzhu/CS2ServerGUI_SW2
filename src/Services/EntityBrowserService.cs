@@ -19,19 +19,42 @@ public class EntityBrowserService
         _logger = core.LoggerFactory.CreateLogger("CS2ServerGUI.EntityBrowser");
     }
 
+    private Dictionary<long, uint>? _addrToIndex;
+    private DateTime _addrCacheTime;
+
+    private Dictionary<long, uint> GetEntityIndexMap()
+    {
+        if (_addrToIndex != null && (DateTime.UtcNow - _addrCacheTime).TotalSeconds < 5)
+            return _addrToIndex;
+
+        var map = new Dictionary<long, uint>();
+        try
+        {
+            for (uint i = 0; i < 4096; i++)
+            {
+                var entity = _core.EntitySystem.GetEntityByIndex(i);
+                if (entity != null && entity.IsValid)
+                    map[(long)entity.Address] = i;
+            }
+        }
+        catch { }
+        _addrToIndex = map;
+        _addrCacheTime = DateTime.UtcNow;
+        return map;
+    }
+
     public List<EntityInfo> GetAllEntities()
     {
         var result = new List<EntityInfo>();
         try
         {
+            var addrToIndex = GetEntityIndexMap();
             var snapshot = _core.EntitySystem.GetAllEntities().ToArray();
             foreach (var entity in snapshot)
             {
                 if (!entity.IsValid) continue;
                 var vtableName = GetClassName(entity);
                 string? dn = null;
-                uint entityIndex = 0;
-                uint serial = 0;
                 try
                 {
                     var identity = entity.Entity;
@@ -39,22 +62,18 @@ public class EntityBrowserService
                     {
                         var dp = identity.GetType().GetProperty("DesignerName");
                         if (dp != null) dn = dp.GetValue(identity) as string;
-                        // Get Index and SerialNumber from EntityHandle
-                        var handle = identity.EntityHandle;
-                        entityIndex = handle.EntityIndex;
-                        serial = handle.SerialNumber;
                     }
                 }
                 catch { }
-                var designerName = !string.IsNullOrEmpty(dn) ? dn : vtableName;
                 var addr = (long)entity.Address;
+                addrToIndex.TryGetValue(addr, out var entityIndex);
                 result.Add(new EntityInfo
                 {
                     Index = entityIndex,
-                    Serial = serial,
+                    Serial = 0,
                     Handle = $"0x{addr:X}",
                     ClassName = vtableName,
-                    DesignerName = designerName,
+                    DesignerName = !string.IsNullOrEmpty(dn) ? dn : vtableName,
                     EntityPtr = $"0x{addr:X}"
                 });
             }

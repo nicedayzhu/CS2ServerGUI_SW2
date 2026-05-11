@@ -69,6 +69,15 @@ public sealed class PlayerInfo
 
     [JsonPropertyName("controllerPtr")]
     public string ControllerPtr { get; set; } = "";
+
+    [JsonPropertyName("controllerIndex")]
+    public uint ControllerIndex { get; set; }
+
+    [JsonPropertyName("pawnPtr")]
+    public string PawnPtr { get; set; } = "";
+
+    [JsonPropertyName("pawnIndex")]
+    public uint PawnIndex { get; set; }
 }
 
 public sealed class StringTableInfo

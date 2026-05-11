@@ -54,21 +54,52 @@ static void BufFmt(StrBuf& b, const char* fmt, ...) {
 }
 static void BufJsonStr(StrBuf& b, const char* s) {
 	if (!s) { BufAdd(b, "null", 4); return; }
-	// Escape all bytes: ASCII control chars and non-ASCII bytes get \uXXXX.
-	// This avoids any codepage ambiguity - raw bytes >= 0x80 are never safe
-	// to pass through directly since their value depends on encoding context.
-	for (; *s; s++) {
+	for (; *s; ) {
 		unsigned char c = (unsigned char)*s;
-		if      (c == '"')  { BufAdd(b, "\\\"", 2); }
-		else if (c == '\\') { BufAdd(b, "\\\\", 2); }
-		else if (c == '\n') { BufAdd(b, "\\n",  2); }
-		else if (c == '\r') { BufAdd(b, "\\r",  2); }
-		else if (c == '\t') { BufAdd(b, "\\t",  2); }
-		else if (c < 0x20 || c >= 0x80) {
-			char esc[7]; snprintf(esc, sizeof(esc), "\\u%04x", c);
-			BufAdd(b, esc, 6);
+		// JSON special chars
+		if      (c == '"')  { BufAdd(b, "\\\"", 2); s++; continue; }
+		else if (c == '\\') { BufAdd(b, "\\\\", 2); s++; continue; }
+		else if (c == '\n') { BufAdd(b, "\\n",  2); s++; continue; }
+		else if (c == '\r') { BufAdd(b, "\\r",  2); s++; continue; }
+		else if (c == '\t') { BufAdd(b, "\\t",  2); s++; continue; }
+		// Non-ASCII: try UTF-8 decoding first, fall back to per-byte \u escape
+		else if (c >= 0x80) {
+			int ulen = 0; unsigned codepoint = 0;
+			if      ((c & 0xE0) == 0xC0) { ulen = 2; codepoint = c & 0x1F; }
+			else if ((c & 0xF0) == 0xE0) { ulen = 3; codepoint = c & 0x0F; }
+			else if ((c & 0xF8) == 0xF0) { ulen = 4; codepoint = c & 0x07; }
+			bool valid = (ulen >= 2);
+			for (int j = 1; valid && j < ulen; j++) {
+				unsigned char nc = (unsigned char)s[j];
+				if (!nc || (nc & 0xC0) != 0x80) valid = false;
+				else codepoint = (codepoint << 6) | (nc & 0x3F);
+			}
+			if (valid && ulen >= 2) {
+				if (codepoint <= 0xFFFF) {
+					char esc[7]; snprintf(esc, sizeof(esc), "\\u%04x", codepoint);
+					BufAdd(b, esc, 6);
+				} else {
+					unsigned high = 0xD800 + ((codepoint - 0x10000) >> 10);
+					unsigned low  = 0xDC00 + ((codepoint - 0x10000) & 0x3FF);
+					char esc1[7], esc2[7];
+					snprintf(esc1, sizeof(esc1), "\\u%04x", high);
+					snprintf(esc2, sizeof(esc2), "\\u%04x", low);
+					BufAdd(b, esc1, 6); BufAdd(b, esc2, 6);
+				}
+				s += ulen;
+			} else {
+				char esc[7]; snprintf(esc, sizeof(esc), "\\u%04x", c);
+				BufAdd(b, esc, 6);
+				s++;
+			}
+			continue;
 		}
-		else { BufAdd(b, s, 1); }
+		// ASCII control chars (including DEL)
+		else if (c < 0x20 || c == 0x7F) {
+			char esc[7]; snprintf(esc, sizeof(esc), "\\u%04x", c);
+			BufAdd(b, esc, 6); s++; continue;
+		}
+		else { BufAdd(b, s, 1); s++; }
 	}
 }
 

@@ -14,6 +14,9 @@ native/.xmake/
 .DS_Store
 Thumbs.db
 
+# Deploy output
+publish/
+
 # Misc
 Copied
 *.zip

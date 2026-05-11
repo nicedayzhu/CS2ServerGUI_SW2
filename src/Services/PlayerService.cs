@@ -22,6 +22,19 @@ public class PlayerService
     {
         var result = new List<PlayerInfo>();
 
+        // Build address→index map for entity lookup
+        var addrToIndex = new Dictionary<long, uint>();
+        try
+        {
+            for (uint i = 0; i < 4096; i++)
+            {
+                var ent = _core.EntitySystem.GetEntityByIndex(i);
+                if (ent != null && ent.IsValid)
+                    addrToIndex[(long)ent.Address] = i;
+            }
+        }
+        catch { }
+
         try
         {
             var snapshot = _core.PlayerManager.GetAllPlayers().ToArray();
@@ -30,18 +43,46 @@ public class PlayerService
                 if (player == null || !player.IsValid)
                     continue;
 
-                result.Add(new PlayerInfo
+                var info = new PlayerInfo
                 {
                     Slot = player.PlayerID,
                     UserId = player.UserID,
                     Name = player.Name ?? "<unnamed>",
                     SteamId64 = player.SteamID,
                     State = GetConnectionState(player),
-                    // Entity index for player controllers is slot+1 in CS2 (slots are 0-based, entity indices 1-based)
                     EntityIndex = player.PlayerID + 1,
                     IsFakeClient = player.IsFakeClient,
-                    ControllerPtr = GetControllerPtr(player)
-                });
+                };
+
+                // Get controller info
+                try
+                {
+                    var ctrl = player.Controller;
+                    if (ctrl is INativeHandle cHandle && cHandle.IsValid)
+                    {
+                        var cAddr = (long)cHandle.Address;
+                        info.ControllerPtr = $"0x{cAddr:X}";
+                        addrToIndex.TryGetValue(cAddr, out var cIdx);
+                        info.ControllerIndex = cIdx;
+                    }
+                }
+                catch { }
+
+                // Get pawn info
+                try
+                {
+                    var pawn = player.PlayerPawn;
+                    if (pawn is INativeHandle pHandle && pHandle.IsValid)
+                    {
+                        var pAddr = (long)pHandle.Address;
+                        info.PawnPtr = $"0x{pAddr:X}";
+                        addrToIndex.TryGetValue(pAddr, out var pIdx);
+                        info.PawnIndex = pIdx;
+                    }
+                }
+                catch { }
+
+                result.Add(info);
             }
         }
         catch (Exception ex)
@@ -61,35 +102,5 @@ public class PlayerService
         if (player.IsAuthorized)
             return "Connected";
         return "Connecting";
-    }
-
-    private static string GetControllerPtr(IPlayer player)
-    {
-        try
-        {
-            // Try controller address directly (SwiftlyS2 native handle)
-            if (player.Controller is INativeHandle ctrl && ctrl.IsValid && ctrl.Address != IntPtr.Zero)
-                return $"0x{(long)ctrl.Address:X}";
-
-            // Try via Entity wrapper
-            try
-            {
-                var ent = player.Controller?.GetType().GetProperty("Entity")?.GetValue(player.Controller);
-                if (ent is INativeHandle entHandle && entHandle.IsValid && entHandle.Address != IntPtr.Zero)
-                    return $"0x{(long)entHandle.Address:X}";
-            }
-            catch { }
-
-            // Last resort: try Address property directly
-            try
-            {
-                var addr = player.Controller?.GetType().GetProperty("Address")?.GetValue(player.Controller) as IntPtr?;
-                if (addr.HasValue && addr.Value != IntPtr.Zero)
-                    return $"0x{(long)addr.Value:X}";
-            }
-            catch { }
-        }
-        catch { }
-        return "";
     }
 }
