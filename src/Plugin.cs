@@ -53,16 +53,14 @@ public partial class CS2ServerGUIPlugin : BasePlugin
 
         _netMessageLogger = new NetMessageLoggerService(Core);
         _nativeCore = new NativeCore(Core, _netMessageLogger);
-        _entityBrowser = new EntityBrowserService(Core, _nativeCore);
-        _conVarDumper = new ConVarDumperService(Core, _nativeCore);
-        _unlockService = new UnlockService(Core, _nativeCore);
+        _entityBrowser = new EntityBrowserService(Core);
+        _conVarDumper = new ConVarDumperService(Core);
+        _unlockService = new UnlockService(Core);
 
         // Attempt to install native vtable hooks for real net message capture
         var hookInstalled = _nativeCore.Start();
         if (!hookInstalled)
             Logger.LogInformation("Native net hooks not installed (CS2ServerGUICore.dll not present or vtable not found); event logger will show SwiftlyS2 framework events only.");
-
-        _conVarDumper.StartListening();
 
         Core.Event.OnClientConnected += (@event) =>
             _netMessageLogger!.LogIncomingMessage("player_connect", "playerId=" + @event.PlayerId, @event.PlayerId, "");
@@ -80,7 +78,6 @@ public partial class CS2ServerGUIPlugin : BasePlugin
             _netMessageLogger,
             _conVarDumper,
             _unlockService,
-            _nativeCore,
             Config
         );
 
@@ -117,7 +114,6 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     {
         Logger.LogInformation("CS2ServerGUI unloading...");
 
-        _conVarDumper?.StopListening();
         _nativeCore?.Dispose();
         _webServer?.Stop();
         _netMessageLogger?.Dispose();

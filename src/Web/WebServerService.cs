@@ -34,7 +34,6 @@ public sealed class WebServerService : IDisposable
         NetMessageLoggerService netMessageLogger,
         ConVarDumperService conVarDumper,
         UnlockService unlockService,
-        NativeCore nativeCore,
         PluginConfig config)
     {
         _core = core;

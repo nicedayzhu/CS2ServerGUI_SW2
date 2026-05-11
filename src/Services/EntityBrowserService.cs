@@ -8,14 +8,12 @@ namespace CS2ServerGUI.Services;
 public class EntityBrowserService
 {
     private readonly ISwiftlyCore _core;
-    private readonly NativeCore? _native;
     private readonly ILogger _logger;
     private List<EntityClassInfo>? _entityClasses;
 
-    public EntityBrowserService(ISwiftlyCore core, NativeCore? native = null)
+    public EntityBrowserService(ISwiftlyCore core)
     {
         _core = core;
-        _native = native;
         _logger = core.LoggerFactory.CreateLogger("CS2ServerGUI.EntityBrowser");
     }
 
@@ -106,40 +104,20 @@ public class EntityBrowserService
             if (long.TryParse(ptrStr.Replace("0x", "").Replace("0X", ""),
                 System.Globalization.NumberStyles.HexNumber, null, out var targetAddr) && targetAddr != 0)
             {
-                // Try native schema walker first
+                // Try native schema walker via SwiftlyS2
                 try
                 {
-                    // Get vtable/class name for schema lookup
-                    string? className = null;
-                    try
-                    {
-                        var snapshot = _core.EntitySystem.GetAllEntities().ToArray();
-                        foreach (var e in snapshot)
-                        {
-                            if (!e.IsValid || (long)e.Address != targetAddr) continue;
-                            className = _core.Memory.GetObjectPtrVtableName(e.Address);
-                            break;
-                        }
-                    }
-                    catch { }
-
-                    var nativeJson = _native?.GetEntitySchemaJson((IntPtr)targetAddr, className);
-                    _logger.LogWarning("Native schema ptr=0x{Ptr:X} class={Class} jsonLen={Len} prefix={Prefix}",
-                        targetAddr, className ?? "(null)", nativeJson?.Length ?? -1,
-                        nativeJson?.Length > 0 ? nativeJson[..Math.Min(80, nativeJson.Length)] : "(empty)");
+                    var className = _core.Memory.GetObjectPtrVtableName((nint)targetAddr);
+                    var nativeJson = _core.Memory.GetEntityFields((IntPtr)targetAddr, className ?? "");
+                    _logger.LogDebug("Schema ptr=0x{Ptr:X} jsonLen={Len}", targetAddr, nativeJson?.Length ?? -1);
                     if (!string.IsNullOrEmpty(nativeJson) && nativeJson.Length > 4 && nativeJson != "[]")
                     {
                         using var doc = System.Text.Json.JsonDocument.Parse(nativeJson);
                         ParseSchemaArray(doc.RootElement, result);
-                        if (result.Count > 0)
-                        {
-                            _logger.LogDebug("Native schema returned {Count} fields", result.Count);
-                            return result;
-                        }
+                        if (result.Count > 0) return result;
                     }
-                    _logger.LogWarning("Native schema fallback, nativeJson len={Len}", nativeJson?.Length ?? -1);
                 }
-                catch (Exception ex) { _logger.LogWarning(ex, "Native schema walker failed"); }
+                catch (Exception ex) { _logger.LogWarning(ex, "SwiftlyS2 schema walker failed"); }
             }
         }
         catch { }
