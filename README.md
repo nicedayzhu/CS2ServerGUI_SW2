@@ -7,6 +7,8 @@ A CS2 server debugging and inspection toolkit — SwiftlyS2 port of the original
 > architecture with a pure C# plugin running on the SwiftlyS2 framework, and replaces the
 > Dear ImGui / DirectX 9 Win32 GUI with a zero-dependency HTTP + Web frontend.
 
+![Screenshot](https://raw.githubusercontent.com/nicedayzhu/CS2ServerGUI_SW2/master/web_img.png)
+
 ## Features
 
 | Panel | Description |

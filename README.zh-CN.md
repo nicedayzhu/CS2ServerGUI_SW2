@@ -4,6 +4,8 @@ CS2 服务器调试与开发 GUI 工具，从原版 [Metamod:Source C++ 插件](
 
 > **SW2** = **S**wiftly **S**2。本项目已移除原 C++ 伴生 DLL，全部功能通过 SwiftlyS2 框架 API 和上游合入的 raw net message hook 实现。
 
+![截图](https://raw.githubusercontent.com/nicedayzhu/CS2ServerGUI_SW2/master/web_img.png)
+
 ## 功能
 
 | 面板 | 说明 |
