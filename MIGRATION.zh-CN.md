@@ -1,4 +1,4 @@
-# 迁移记录：CS2ServerGUI C++ → SwiftlyS2 C#
+# 迁移记录：CS2ServerGUI C++ → CS2ServerGUI_SW2 (SwiftlyS2 C#)
 
 原项目：[Source2ZE/CS2ServerGUI](https://github.com/Source2ZE/CS2ServerGUI)
 
@@ -6,12 +6,30 @@
 
 | 项 | 原版 | 新版 |
 |---|---|---|
-| **语言** | C++20 | C# (.NET 10) + C++ 伴生 DLL |
+| **语言** | C++20 | C# (.NET 10) |
 | **加载器** | Metamod:Source (`ISmmPlugin`) | SwiftlyS2 (`BasePlugin`) |
 | **GUI** | Dear ImGui + DirectX 9 (Win32 窗口) | 零依赖 TcpListener HTTP + Web 前端 |
-| **构建** | xmake | `dotnet build` (C#) + `xmake build_native.bat` (C++) |
-| **钩子** | SourceHook 手动 DVP 钩子 | C++ 伴生 DLL vtable 直写 → P/Invoke 回调 C# |
+| **构建** | xmake | 仅 `dotnet build`（无原生 DLL） |
+| **钩子** | SourceHook 手动 DVP 钩子 | SwiftlyS2 raw net message hook（上游 PR） |
 | **部署** | `csgo/addons/metamod/` | `csgo/addons/swiftlys2/plugins/CS2ServerGUI/` |
+
+## 项目演进
+
+迁移经历了两个阶段：
+
+### 第一阶段：原生伴生 DLL（已移除）
+- C++ 伴生 DLL（`CS2ServerGUICore.dll`），xmake 构建，依赖 `vendor/s2sdk`
+- P/Invoke 桥接（`NativeCore.cs`）调用原生 vtable hook
+- 依赖 protobuf 头文件 + xmake 工具链 + s2sdk git 子模块
+
+### 第二阶段：纯 SwiftlyS2（当前）
+- **移除**了原生伴生 DLL 及全部 C++ 源文件
+- **移除**了 `vendor/s2sdk` git 子模块
+- 向 SwiftlyS2 上游合入了 raw（无类型）net message hook：
+  - `INetMessageService.HookClientMessageRaw` — 捕获**全部**客户端→服务端消息
+  - `INetMessageService.HookServerMessageRaw` — 捕获**全部**服务端→客户端广播消息
+  - `INetMessageService.GetMessageNameById` — 通过 ID 获取消息名称
+- 插件仅需 **2 个 raw hook**（与原版 `FilterMessage` + `SendNetMessage` 架构一致）
 
 ## 功能对照
 
@@ -31,73 +49,45 @@
 
 **原版：** `INetworkStringTableContainer::GetTable()`、`GetString()`。
 
-**新版：** C++ 伴生 DLL `EnumerateStringTables` / `GetTableStrings` — 直接走 `INetworkStringTableContainer::GetNumTables()` / `GetTable()` 全量遍历，与原版实现一致。
+**新版：** SwiftlyS2 `INetworkStringTableService` — 容器级全量遍历，与原版实现一致。
 
 ### 导出器（实体类 / ConVar / Command）
 
 **原版：** `GameEntitySystem` 类注册 + `ICvar` 索引访问器（`ConVarRef((uint16)0)` 循环）。
 
-**新版：** 实体类通过 `GetAllEntities()` HashSet 去重。ConVar/Command 通过 C++ 伴生 DLL `EnumerateConVars` / `EnumerateCommands` — vtable 调用 `ICvar::FindCommandBase`。标志位格式化为可读字符串。
+**新版：** 实体类通过 `GetAllEntities()` HashSet 去重。ConVar/Command 通过 SwiftlyS2 原生桥接 `EnumerateConVars` / `EnumerateCommands`。标志位格式化为可读字符串。
 
 ### 事件日志
 
 **原版：** SourceHook vtable 钩子挂载在 `CServerSideClient`：
 - idx 0：`FilterMessage`（入站）
 - idx 15：`SendNetMessage`（出站）
-- `clc_Move`：解析 `CSGOUserCmdPB.DebugString()`
+- `clc_Move`：通过 `ReadPBFromBuffer` 解析 `CSGOUserCmdPB.DebugString()`
 
-**新版：** C++ 伴生 DLL `InstallNetHooks` — 直接 vtable 修补（VirtualProtect）。通过 P/Invoke `NetMsgCallback` 委托回调到 C# `NetMessageLoggerService`。环形缓冲（5000 条）+ WebSocket 推送。消息名称和 `ToString()` 内容通过 s2sdk 头文件获取。`clc_Move` 特殊处理通过编译的 protobuf 源文件提供 `CSGOUserCmdPB.DebugString()`。支持按名称/数据/发送者搜索。
+**新版：** SwiftlyS2 raw net message hook：
+```csharp
+Core.NetMessage.HookClientMessageRaw((pid, msgId, pMessage) => {
+    var name = Core.NetMessage.GetMessageNameById(msgId);
+    var data = Core.Memory.DebugProtobuf(pMessage);
+    LogIn(name, data, pid);
+    return HookResult.Continue;
+});
+Core.NetMessage.HookServerMessageRaw((mask, msgId, pMessage) => {
+    var name = Core.NetMessage.GetMessageNameById(msgId);
+    var data = Core.Memory.DebugProtobuf(pMessage);
+    LogOut(name, data);
+    return HookResult.Continue;
+});
+```
+- 环形缓冲（5000 条），WebSocket 实时推送
+- `DebugProtobuf` 输出全部消息的可读 protobuf DebugString
+- `CCLCMsg_Move` 通过 `Core.Memory.FormatMoveDetail` 特殊解析（基于 bf_read，与原版 `ReadPBFromBuffer` 一致）
 
 ### 操作（解锁命令/ConVar）
 
 **原版：** 通过 `ConVarRef` 遍历 `ICvar`，清除 `FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE`。
 
-**新版：** C++ 伴生 DLL 全量遍历 `ConCommandRef` / `ConVarRefAbstract`，移除 `FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE`，行为与原版一致。
-
-### 菜单栏
-
-**原版：** ImGui 菜单栏显示地图名。
-
-**新版：** HTML 状态栏显示地图名（来自 `OnMapLoad` 事件）、WebSocket 状态和事件计数。
-
-### 欢迎弹窗
-
-**原版：** ImGui 弹窗 + `config.json`（`WelcomeSeen` 布尔值）。
-
-**新版：** HTML/CSS 弹窗 + `document.cookie` 持久化。
-
-## 原生伴生 DLL 架构
-
-```
-CS2ServerGUICore.dll (xmake 构建，依赖 vendor/s2sdk)
-  ├── InstallNetHooks / RemoveNetHooks   — CServerSideClient vtable
-  ├── EnumerateConVars                    — 原版同款索引遍历
-  ├── EnumerateCommands                   — 原版同款索引遍历
-  ├── UnlockAllCommands / UnlockAllConVars — 原版同款全量解锁
-  ├── EnumerateStringTables / GetTableStrings — 容器级全量表枚举
-  └── Net message protobuf parsing        — `clc_Move` 等消息内容解析
-
-C# NativeCore (P/Invoke)
-  ├── 启动/停止钩子 + 回调委托
-  ├── GetConVarsJson / GetCommandsJson
-  ├── UnlockCommands / UnlockConVars
-  └── Net hook callback bridge
-```
-
-## 构建与部署
-
-```powershell
-# 构建原生 DLL
-cd CS2ServerGUI_Plugin
-build_native.bat
-
-# 构建并发布 C# 插件
-dotnet publish -c Release
-
-# 部署
-# 将 build/publish/CS2ServerGUI/ 复制到：
-#   <CS2 根目录>/game/csgo/addons/swiftlys2/plugins/CS2ServerGUI/
-```
+**新版：** SwiftlyS2 原生桥接全量遍历 `ConCommandRef` / `ConVarRefAbstract`，移除上述标志位，行为与原版一致。
 
 ## 与原版的破坏性变更
 
@@ -109,7 +99,7 @@ dotnet publish -c Release
 
 ## 兼容性
 
-- SwiftlyS2 API 最低版本：`1.1.0`
+- SwiftlyS2 API 最低版本：`1.1.0`（raw hook 需要上游 PR 合并）
 - 测试环境：.NET 10.0、Windows、SwiftlyS2 最新版
 - 零 ASP.NET Core / EmbedIO 依赖（内置 TcpListener）
-- 原生 DLL 依赖 s2sdk git 子模块（protobuf + 引擎头文件）
+- 无原生 DLL — `dotnet publish` 是唯一构建步骤
