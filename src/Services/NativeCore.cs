@@ -49,16 +49,16 @@ public sealed class NativeCore : IDisposable
     private static extern IntPtr CS2ServerGUISW2_FormatMoveDetail(out int outSize, nint pCNetMsg);
 
     [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr CS2ServerGUISW2_EnumerateConVars(out int outSize);
+    private static extern IntPtr CS2ServerGUISW2_EnumerateConVars(out int outSize, nint icvarPtr);
 
     [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr CS2ServerGUISW2_EnumerateCommands(out int outSize);
+    private static extern IntPtr CS2ServerGUISW2_EnumerateCommands(out int outSize, nint icvarPtr);
 
     [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int CS2ServerGUISW2_UnlockAllConVars();
+    private static extern int CS2ServerGUISW2_UnlockAllConVars(nint icvarPtr);
 
     [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int CS2ServerGUISW2_UnlockAllCommands();
+    private static extern int CS2ServerGUISW2_UnlockAllCommands(nint icvarPtr);
 
     [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr CS2ServerGUISW2_GetEntityFields(out int outSize, nint entityPtr, string className);
@@ -91,8 +91,11 @@ public sealed class NativeCore : IDisposable
 
     public int CNetMessageSize => CS2ServerGUISW2_GetCNetMessageSize();
 
-    public NativeCore()
+    private nint _icvarPtr;
+
+    public NativeCore(nint icvarPtr)
     {
+        _icvarPtr = icvarPtr;
         if (!_started)
         {
             CS2ServerGUISW2_Startup();
@@ -112,13 +115,13 @@ public sealed class NativeCore : IDisposable
         => ReadNativeString(() => CS2ServerGUISW2_FormatMoveDetail(out _, cNetMsgPtr));
 
     public string EnumerateConVars()
-        => ReadNativeString(() => CS2ServerGUISW2_EnumerateConVars(out _));
+        => ReadNativeString(() => CS2ServerGUISW2_EnumerateConVars(out _, _icvarPtr));
 
     public string EnumerateCommands()
-        => ReadNativeString(() => CS2ServerGUISW2_EnumerateCommands(out _));
+        => ReadNativeString(() => CS2ServerGUISW2_EnumerateCommands(out _, _icvarPtr));
 
-    public int UnlockAllConVars() => CS2ServerGUISW2_UnlockAllConVars();
-    public int UnlockAllCommands() => CS2ServerGUISW2_UnlockAllCommands();
+    public int UnlockAllConVars() => CS2ServerGUISW2_UnlockAllConVars(_icvarPtr);
+    public int UnlockAllCommands() => CS2ServerGUISW2_UnlockAllCommands(_icvarPtr);
 
     public string GetEntityFields(nint entityPtr, string className)
         => ReadNativeString(() => CS2ServerGUISW2_GetEntityFields(out _, entityPtr, className));

@@ -16,6 +16,7 @@ target("CS2ServerGUISW2")
         "native/protobufs/cs_usercmd.pb.cc",
         "native/protobufs/networkbasetypes.pb.cc",
         "native/protobufs/network_connection.pb.cc",
+        "native/protobufs/source2_steam_stats.pb.cc",
     })
 
     add_links({

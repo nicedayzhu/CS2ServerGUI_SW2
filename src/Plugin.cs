@@ -46,7 +46,8 @@ public partial class CS2ServerGUIPlugin : BasePlugin
 
         _netMessageLogger = new NetMessageLoggerService(Core);
         NativeCore.SetDllDirectory(Core.PluginPath);
-        _native = new NativeCore();
+        var icvarPtr = Core.Memory.GetInterfaceByName("VEngineCvar007") ?? IntPtr.Zero;
+        _native = new NativeCore(icvarPtr);
         _entityBrowser = new EntityBrowserService(Core, _native);
         _conVarDumper = new ConVarDumperService(Core, _native);
         _unlockService = new UnlockService(_native);
@@ -72,8 +73,6 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     {
         try
         {
-            _native = new NativeCore();
-
             // Incoming: Client → Server (like original Hook_FilterMessage)
             _native.HookClientRaw((playerId, msgId, pMessage) =>
             {

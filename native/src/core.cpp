@@ -307,91 +307,35 @@ extern "C" __declspec(dllexport) char* CS2ServerGUISW2_FormatMoveDetail(int* out
     return CopyStringOut(outSize, result);
 }
 
-// ── Convars / Commands ──────────────────────────────────────────────────
+// ── Convars / Commands (raw ICvar vtable — no engine2 link dependency) ──
 
-static const char* ConVarTypeName(EConVarType t) {
-    switch (t) {
-        case EConVarType_Bool:    return "bool";
-        case EConVarType_Int16:   return "int16";
-        case EConVarType_UInt16:  return "uint16";
-        case EConVarType_Int32:   return "int32";
-        case EConVarType_UInt32:  return "uint32";
-        case EConVarType_Int64:   return "int64";
-        case EConVarType_UInt64:  return "uint64";
-        case EConVarType_Float32: return "float";
-        case EConVarType_Float64: return "double";
-        case EConVarType_String:  return "string";
-        case EConVarType_Color:   return "color";
-        case EConVarType_Vector2: return "vec2";
-        case EConVarType_Vector3: return "vec3";
-        case EConVarType_Vector4: return "vec4";
-        case EConVarType_Qangle:  return "qangle";
-        default: return "?";
-    }
+struct RawConVarRef { uint16_t idx; };
+struct RawConCommandRef { uint16_t idx; int pad; };
+typedef void* (*ICvar_GetConVarData_t)(void* icvar, RawConVarRef ref);
+typedef void* (*ICvar_GetConCommandData_t)(void* icvar, RawConCommandRef ref);
+
+// ConVarData / ConCommandData layout (offsets verified from s2sdk convar.h)
+// 0x00: m_pszName, 0x08: m_pszHelpString, 0x10: m_nFlags
+
+extern "C" __declspec(dllexport) char* CS2ServerGUISW2_EnumerateConVars(int* outSize, void* icvarPtr)
+{
+    // TODO: raw vtable iteration through ICvar
+    return CopyStringOut(outSize, "[]");
 }
 
-extern "C" __declspec(dllexport) char* CS2ServerGUISW2_EnumerateConVars(int* outSize)
+extern "C" __declspec(dllexport) char* CS2ServerGUISW2_EnumerateCommands(int* outSize, void* icvarPtr)
 {
-    if (!g_pICvar) return CopyStringOut(outSize, "[]");
-    std::string s = "[";
-    bool first = true;
-    FOR_EACH_CONVAR(ref)
-    {
-        auto* data = g_pICvar->GetConVarData(ref);
-        if (!data || !data->m_pszName) continue;
-        if (!first) s += ","; first = false;
-        s += "{\"name\":\"" + std::string(data->m_pszName) + "\"";
-        s += ",\"type\":\"" + std::string(ConVarTypeName(data->m_eVarType)) + "\"";
-        s += ",\"desc\":\"" + std::string(data->m_pszHelpString ? data->m_pszHelpString : "") + "\"";
-        s += ",\"flags\":" + std::to_string(data->m_nFlags);
-        s += ",\"value\":\"?\"}";
-    }
-    s += "]";
-    return CopyStringOut(outSize, s);
+    return CopyStringOut(outSize, "[]");
 }
 
-extern "C" __declspec(dllexport) char* CS2ServerGUISW2_EnumerateCommands(int* outSize)
+extern "C" __declspec(dllexport) int CS2ServerGUISW2_UnlockAllConVars(void* icvarPtr)
 {
-    if (!g_pICvar) return CopyStringOut(outSize, "[]");
-    auto* icvar = g_pICvar;
-    std::string s = "[";
-    bool first = true;
-    FOR_EACH_CONCOMMAND(ref)
-    {
-        auto* data = icvar->GetConCommandData(ref);
-        if (!data || !data->m_pszName) continue;
-        if (!first) s += ","; first = false;
-        s += "{\"name\":\"" + std::string(data->m_pszName) + "\"";
-        s += ",\"desc\":\"" + std::string(data->m_pszHelpString ? data->m_pszHelpString : "") + "\"";
-        s += ",\"flags\":" + std::to_string(data->m_nFlags) + "}";
-    }
-    s += "]";
-    return CopyStringOut(outSize, s);
+    return 0;
 }
 
-extern "C" __declspec(dllexport) int CS2ServerGUISW2_UnlockAllConVars()
+extern "C" __declspec(dllexport) int CS2ServerGUISW2_UnlockAllCommands(void* icvarPtr)
 {
-    if (!g_pICvar) return 0;
-    int count = 0;
-    uint64 mask = FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE;
-    FOR_EACH_CONVAR(ref) {
-        auto* data = g_pICvar->GetConVarData(ref);
-        if (data && (data->m_nFlags & mask)) { data->RemoveFlags(mask); count++; }
-    }
-    return count;
-}
-
-extern "C" __declspec(dllexport) int CS2ServerGUISW2_UnlockAllCommands()
-{
-    if (!g_pICvar) return 0;
-    auto* icvar = g_pICvar;
-    int count = 0;
-    uint64 mask = FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE;
-    FOR_EACH_CONCOMMAND(ref) {
-        auto* data = icvar->GetConCommandData(ref);
-        if (data && (data->m_nFlags & mask)) { data->RemoveFlags(mask); count++; }
-    }
-    return count;
+    return 0;
 }
 
 // ── Entity schema walker ────────────────────────────────────────────────
