@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Misc;
 using SwiftlyS2.Shared.Plugins;
+using SwiftlyS2.Shared.Players;
 using CS2ServerGUI.Web;
 using CS2ServerGUI.Services;
 
@@ -74,19 +75,19 @@ public partial class CS2ServerGUIPlugin : BasePlugin
                 return;
 
             // Incoming: Client → Server (like original Hook_FilterMessage)
-            native.HookClientRaw((playerId, msgId, pMessage) =>
+            native.HookClientRaw((rawClientPtr, playerId, msgId, pMessage, senderName) =>
             {
                 if (msgId == CLC_MOVE_MSG_ID)
                 {
                     var data = native.FormatMoveDetail(pMessage);
                     var name = "CCLCMsg_Move";
-                    LogIn(name, data, playerId);
+                    LogIn(name, data, msgId, rawClientPtr, playerId, senderName);
                 }
                 else
                 {
                     var data = native.DebugString(pMessage);
                     var name = ExtractMessageName(data, native.GetMessageNameById(msgId));
-                    LogIn(name, data, playerId);
+                    LogIn(name, data, msgId, rawClientPtr, playerId, senderName);
                 }
                 return HookResult.Continue;
             });
@@ -96,24 +97,98 @@ public partial class CS2ServerGUIPlugin : BasePlugin
             {
                 var data = native.DebugString(pMessage);
                 var name = ExtractMessageName(data, native.GetMessageNameById(msgId));
-                LogOut(name, data);
+                LogOut(name, data, msgId);
                 return HookResult.Continue;
             });
 
-            Logger.LogInformation("Raw net hooks registered (native DLL)");
+            Logger.LogInformation(
+                "Raw net hooks registered (client={ClientBackend}, server={ServerBackend})",
+                native.ClientHookBackend,
+                native.ServerHookBackend);
         }
         catch (Exception ex) { Logger.LogWarning(ex, "Failed to register net hooks"); }
     }
 
-    private void LogIn(string name, string data, int playerId)
-        => _netMessageLogger?.LogIncomingMessage(name, data, playerId, GetPlayerName(playerId));
-    private void LogOut(string name, string data)
-        => _netMessageLogger?.LogOutgoingMessage(name, data, 0);
+    private void LogIn(string name, string data, int messageId, ulong rawClientPtr, int playerId, string? senderName)
+    {
+        var resolvedPlayerId = ResolveIncomingPlayerId(rawClientPtr, playerId, senderName);
+        var resolvedSenderName = ResolveIncomingSenderName(resolvedPlayerId, senderName);
+
+        _netMessageLogger?.LogIncomingMessage(name, data, messageId, resolvedPlayerId, resolvedSenderName);
+    }
+    private void LogOut(string name, string data, int messageId)
+        => _netMessageLogger?.LogOutgoingMessage(name, data, messageId, 0);
 
     private string GetPlayerName(int playerId)
         => playerId >= 0 && playerId < 65
             ? Core.PlayerManager.GetPlayer(playerId)?.Name ?? $"#{playerId}"
             : "client";
+
+    private string ResolveIncomingSenderName(int resolvedPlayerId, string? senderName)
+    {
+        if (resolvedPlayerId >= 0 && resolvedPlayerId < 65)
+        {
+            var player = Core.PlayerManager.GetPlayer(resolvedPlayerId);
+            if (player is { IsValid: true } && !string.IsNullOrWhiteSpace(player.Name))
+                return player.Name;
+        }
+
+        return string.IsNullOrWhiteSpace(senderName) ? GetPlayerName(resolvedPlayerId) : senderName;
+    }
+
+    private int ResolveIncomingPlayerId(ulong rawClientPtr, int rawPlayerId, string? senderName)
+    {
+        if (rawPlayerId >= 0 && rawPlayerId < 65)
+            return rawPlayerId;
+
+        try
+        {
+            if (rawClientPtr != 0)
+            {
+                // NativeCore already normalizes the incoming FilterMessage this-pointer back to the
+                // complete CServerSideClient* address, so an exact address comparison is sufficient here.
+                foreach (var player in Core.PlayerManager.GetAllPlayers())
+                {
+                    if (player is not { IsValid: true })
+                        continue;
+
+                    var address = (long)player.ServerSideClient.Address;
+                    if (address == unchecked((long)rawClientPtr))
+                        return player.PlayerID;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(senderName))
+            {
+                IPlayer? matchedPlayer = null;
+                foreach (var player in Core.PlayerManager.GetAllPlayers())
+                {
+                    if (player is not { IsValid: true })
+                        continue;
+
+                    if (!string.Equals(player.Name, senderName, StringComparison.Ordinal))
+                        continue;
+
+                    if (matchedPlayer != null)
+                    {
+                        matchedPlayer = null;
+                        break;
+                    }
+
+                    matchedPlayer = player;
+                }
+
+                if (matchedPlayer != null)
+                    return matchedPlayer.PlayerID;
+            }
+
+        }
+        catch
+        {
+        }
+
+        return rawPlayerId;
+    }
 
     private static string ExtractMessageName(string data, string fallback)
     {

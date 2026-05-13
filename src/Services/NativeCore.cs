@@ -27,6 +27,12 @@ public sealed class NativeCore : IDisposable
     private delegate int ClientCallbackDelegate(int playerId, int msgId, nint pMessage);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ClientContextCallbackDelegate(ulong clientPtr, int playerId, int msgId, nint pMessage, nint senderNamePtr);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ClientNamedCallbackDelegate(int playerId, int msgId, nint pMessage, nint senderNamePtr);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ServerCallbackDelegate(int playerId, int msgId, nint pMessage);
 
     // ── Exported native functions ───────────────────────────────────────
@@ -67,6 +73,12 @@ public sealed class NativeCore : IDisposable
     private static extern ulong CS2ServerGUISW2_RegisterClientCallback(nint fn);
 
     [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong CS2ServerGUISW2_RegisterClientContextCallback(nint fn);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong CS2ServerGUISW2_RegisterClientNamedCallback(nint fn);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
     private static extern ulong CS2ServerGUISW2_RegisterServerCallback(nint fn);
 
     [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
@@ -95,6 +107,8 @@ public sealed class NativeCore : IDisposable
     private static readonly MethodInfo? RemoveServerInternalHookMethod = NativeNetMessagesType?.GetMethod("RemoveNetMessageServerHookInternal", BindingFlags.Public | BindingFlags.Static);
 
     public int CNetMessageSize => CS2ServerGUISW2_GetCNetMessageSize();
+    public string ClientHookBackend { get; private set; } = "unregistered";
+    public string ServerHookBackend { get; private set; } = "unregistered";
 
     private nint _icvarPtr;
 
@@ -152,12 +166,44 @@ public sealed class NativeCore : IDisposable
 
     // ── Hook registration ──────────────────────────────────────────────
 
-    public Guid HookClientRaw(Func<int, int, nint, HookResult> handler)
+    public Guid HookClientRaw(Func<ulong, int, int, nint, string?, HookResult> handler)
     {
         var entry = new HookEntry();
-        entry.ClientDelegate = (pid, msgId, pMsg) => (int)handler(pid, msgId, pMsg);
-        entry.ClientPtr = Marshal.GetFunctionPointerForDelegate(entry.ClientDelegate);
-        entry.NativeId = RegisterSwiftlyHook(AddClientHookMethod, entry.ClientPtr, () => CS2ServerGUISW2_RegisterClientCallback(entry.ClientPtr));
+        entry.ClientContextDelegate = (clientPtr, pid, msgId, pMsg, senderNamePtr) =>
+            (int)handler(clientPtr, pid, msgId, pMsg, senderNamePtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(senderNamePtr) : null);
+        entry.ClientContextPtr = Marshal.GetFunctionPointerForDelegate(entry.ClientContextDelegate);
+        entry.NativeId = CS2ServerGUISW2_RegisterClientContextCallback(entry.ClientContextPtr);
+        entry.UsesSwiftlyRemove = false;
+        ClientHookBackend = "native-filter-vtable";
+
+        if (entry.NativeId == 0)
+        {
+            entry.ClientNamedDelegate = (pid, msgId, pMsg, senderNamePtr) =>
+                (int)handler(0, pid, msgId, pMsg, senderNamePtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(senderNamePtr) : null);
+            entry.ClientNamedPtr = Marshal.GetFunctionPointerForDelegate(entry.ClientNamedDelegate);
+            entry.NativeId = CS2ServerGUISW2_RegisterClientNamedCallback(entry.ClientNamedPtr);
+            entry.UsesSwiftlyRemove = false;
+            ClientHookBackend = "native-filter-vtable-named";
+
+            if (entry.NativeId == 0)
+            {
+                entry.ClientDelegate = (pid, msgId, pMsg) => (int)handler(0, pid, msgId, pMsg, null);
+                entry.ClientPtr = Marshal.GetFunctionPointerForDelegate(entry.ClientDelegate);
+                var registration = RegisterSwiftlyHook(
+                    AddClientHookMethod,
+                    entry.ClientPtr,
+                    () => CS2ServerGUISW2_RegisterClientCallback(entry.ClientPtr),
+                    "swiftly-client-hook",
+                    "native-client-fallback");
+                entry.NativeId = registration.NativeId;
+                entry.UsesSwiftlyRemove = registration.UsesSwiftlyRemove;
+                ClientHookBackend = registration.Backend;
+
+                if (!registration.Success)
+                    throw new InvalidOperationException("Failed to register client net hook.");
+            }
+        }
+
         entry.IsClient = true;
         _hooks.Add(entry);
         return entry.Guid;
@@ -168,7 +214,19 @@ public sealed class NativeCore : IDisposable
         var entry = new HookEntry();
         entry.ServerDelegate = (playerId, msgId, pMsg) => (int)handler(playerId, msgId, pMsg);
         entry.ServerPtr = Marshal.GetFunctionPointerForDelegate(entry.ServerDelegate);
-        entry.NativeId = RegisterSwiftlyHook(AddServerInternalHookMethod, entry.ServerPtr, () => CS2ServerGUISW2_RegisterServerInternalCallback(entry.ServerPtr));
+        var registration = RegisterSwiftlyHook(
+            AddServerInternalHookMethod,
+            entry.ServerPtr,
+            () => CS2ServerGUISW2_RegisterServerInternalCallback(entry.ServerPtr),
+            "swiftly-server-internal-hook",
+            "native-server-fallback");
+        entry.NativeId = registration.NativeId;
+        entry.UsesSwiftlyRemove = registration.UsesSwiftlyRemove;
+        ServerHookBackend = registration.Backend;
+
+        if (!registration.Success)
+            throw new InvalidOperationException("Failed to register server net hook.");
+
         entry.IsClient = false;
         _hooks.Add(entry);
         return entry.Guid;
@@ -189,29 +247,38 @@ public sealed class NativeCore : IDisposable
         _hooks.Clear();
     }
 
-    private static ulong RegisterSwiftlyHook(MethodInfo? swiftlyMethod, nint callbackPtr, Func<ulong> fallback)
+    private static HookRegistration RegisterSwiftlyHook(
+        MethodInfo? swiftlyMethod,
+        nint callbackPtr,
+        Func<ulong> fallback,
+        string swiftlyBackend,
+        string fallbackBackend)
     {
         try
         {
             if (swiftlyMethod?.Invoke(null, [callbackPtr]) is ulong id)
-                return id;
+                return new HookRegistration(id, UsesSwiftlyRemove: true, Success: true, Backend: swiftlyBackend);
         }
         catch
         {
         }
 
-        return fallback();
+        var fallbackId = fallback();
+        return new HookRegistration(fallbackId, UsesSwiftlyRemove: false, Success: fallbackId != 0, Backend: fallbackBackend);
     }
 
     private static void UnregisterHook(HookEntry entry)
     {
         try
         {
-            var removeMethod = entry.IsClient ? RemoveClientHookMethod : RemoveServerInternalHookMethod;
-            if (removeMethod != null)
+            if (entry.UsesSwiftlyRemove)
             {
-                removeMethod.Invoke(null, [entry.NativeId]);
-                return;
+                var removeMethod = entry.IsClient ? RemoveClientHookMethod : RemoveServerInternalHookMethod;
+                if (removeMethod != null)
+                {
+                    removeMethod.Invoke(null, [entry.NativeId]);
+                    return;
+                }
             }
         }
         catch
@@ -225,10 +292,17 @@ public sealed class NativeCore : IDisposable
     {
         public Guid Guid = Guid.NewGuid();
         public ClientCallbackDelegate? ClientDelegate;
+        public ClientContextCallbackDelegate? ClientContextDelegate;
+        public ClientNamedCallbackDelegate? ClientNamedDelegate;
         public ServerCallbackDelegate? ServerDelegate;
         public nint ClientPtr;
+        public nint ClientContextPtr;
+        public nint ClientNamedPtr;
         public nint ServerPtr;
         public ulong NativeId;
         public bool IsClient;
+        public bool UsesSwiftlyRemove;
     }
+
+    private readonly record struct HookRegistration(ulong NativeId, bool UsesSwiftlyRemove, bool Success, string Backend);
 }

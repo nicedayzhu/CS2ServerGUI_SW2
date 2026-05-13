@@ -52,11 +52,11 @@ static void* FindVirtualTable(HMODULE hModule, const std::string& name, int32_t 
 
     for (int i = 0; i < nt->FileHeader.NumberOfSections; i++)
     {
-        std::string secName((char*)sec[i].Name, 8);
+        const char* secName = (const char*)sec[i].Name;
         void* secPtr = (void*)((uintptr_t)base + sec[i].VirtualAddress);
         size_t secSize = sec[i].Misc.VirtualSize; // Use VirtualSize (in-memory), not SizeOfRawData (on-disk)
-        if (secName.find(".data") == 0 && secName.size() <= 6) { dataSec = secPtr; dataSize = secSize; }
-        if (secName.find(".rdata") == 0) { rdataSec = secPtr; rdataSize = secSize; }
+        if (strncmp(secName, ".data", 5) == 0) { dataSec = secPtr; dataSize = secSize; }
+        if (strncmp(secName, ".rdata", 6) == 0) { rdataSec = secPtr; rdataSize = secSize; }
     }
     if (!dataSec || !rdataSec) return nullptr;
 
@@ -148,8 +148,12 @@ static bool InstallVTableHook(void** vtable, int index, void* replacement, void*
 
 // ── Callback storage ────────────────────────────────────────────────────
 struct ClientCB { uint64_t id; void* fn; };
+struct ClientContextCB { uint64_t id; void* fn; };
+struct ClientNamedCB { uint64_t id; void* fn; };
 struct ServerCB { uint64_t id; void* fn; };
 static std::vector<ClientCB> g_ClientCallbacks;
+static std::vector<ClientContextCB> g_ClientContextCallbacks;
+static std::vector<ClientNamedCB> g_ClientNamedCallbacks;
 static std::vector<ServerCB> g_ServerCallbacks;
 static std::vector<ServerCB> g_ServerInternalCallbacks;
 static uint64_t g_NextCbId = 1;
@@ -167,11 +171,68 @@ static int g_SendNetIdx = 15;
 static int g_PostEventIdx = 8;
 static bool g_PostEventBypass = false;
 
+#ifdef _WIN32
+// FindVirtualTable("CServerSideClient", 8) resolves the INetworkMessageProcessingPreFilter
+// secondary base on Win64. FilterMessage therefore receives an already-adjusted this-pointer
+// that points 8 bytes past the complete CServerSideClient object start.
+static constexpr intptr_t kFilterThisAdjust = 8;
+#else
+// On Linux the same secondary-base RTTI lookup uses -64 for this adjustment.
+static constexpr intptr_t kFilterThisAdjust = -64;
+#endif
+
 // ── Hook implementations ────────────────────────────────────────────────
 
 typedef bool (*FilterFn)(void*, CNetMessage*, void*);
 typedef bool (*SendNetFn)(void*, CNetMessage*, int);
 typedef void (*PostEventFn)(void*, int, bool, int, const uint64*, INetworkMessageInternal*, const CNetMessage*, unsigned long, int);
+
+static bool InitInterfaces();
+static bool Hook_FilterMessage(void* client, CNetMessage* cMsg, void* netchan);
+
+static uint64_t NormalizeIncomingClientPtr(void* client)
+{
+    if (!client)
+        return 0;
+
+    // Player.GetServerSideClient() exposes the complete CServerSideClient* object address, while
+    // FilterMessage runs on the INetworkMessageProcessingPreFilter secondary base. Normalize the
+    // hook this-pointer back to the full object address so managed code can compare addresses exactly.
+    return (uint64_t)(uintptr_t)((uint8_t*)client - kFilterThisAdjust);
+}
+
+static void ReadIncomingClientContext(void* client, int& slotOut, const char*& senderNameOut)
+{
+    slotOut = 0;
+    senderNameOut = nullptr;
+    if (!client)
+        return;
+
+    // This hook is installed on the INetworkMessageProcessingPreFilterCustom subobject vtable,
+    // so the incoming this-pointer is already adjusted like the original CS2ServerGUI SourceHook path.
+    auto* filter = (INetworkMessageProcessingPreFilterCustom*)client;
+    slotOut = filter->GetPlayerSlot().Get();
+    senderNameOut = filter->GetClientName();
+}
+
+static bool EnsureClientFilterHookInstalled()
+{
+    if (g_FilterOrig)
+        return true;
+
+    if (!g_hEngine2 && !InitInterfaces())
+        return false;
+
+    if (!g_FilterVTable)
+    {
+        g_FilterVTable = (void**)FindVirtualTable(g_hEngine2, "CServerSideClient", (int32_t)kFilterThisAdjust);
+    }
+
+    if (!g_FilterVTable)
+        return false;
+
+    return InstallVTableHook(g_FilterVTable, g_FilterIdx, (void*)Hook_FilterMessage, g_FilterOrig);
+}
 
 static bool Hook_FilterMessage(void* client, CNetMessage* cMsg, void* netchan)
 {
@@ -179,12 +240,26 @@ static bool Hook_FilterMessage(void* client, CNetMessage* cMsg, void* netchan)
 
     auto* info = cMsg->GetNetMessage()->GetNetMessageInfo();
     int msgid = info ? info->m_MessageId : -1;
-    int slot = client ? ((INetworkMessageProcessingPreFilterCustom*)client)->GetPlayerSlot().Get() : 0;
+    int slot = 0;
+    const char* senderName = nullptr;
+    ReadIncomingClientContext(client, slot, senderName);
 
     std::lock_guard lock(g_CbLock);
     for (auto& cb : g_ClientCallbacks)
     {
         int r = ((int(*)(int,int,void*))cb.fn)(slot, msgid, cMsg);
+        if (r == 1) return true;
+        if (r == 2) break;
+    }
+    for (auto& cb : g_ClientContextCallbacks)
+    {
+        int r = ((int(*)(uint64_t,int,int,void*,const char*))cb.fn)(NormalizeIncomingClientPtr(client), slot, msgid, cMsg, senderName);
+        if (r == 1) return true;
+        if (r == 2) break;
+    }
+    for (auto& cb : g_ClientNamedCallbacks)
+    {
+        int r = ((int(*)(int,int,void*,const char*))cb.fn)(slot, msgid, cMsg, senderName);
         if (r == 1) return true;
         if (r == 2) break;
     }
@@ -252,6 +327,8 @@ extern "C" __declspec(dllexport) void CS2ServerGUISW2_Shutdown()
 {
     std::lock_guard lock(g_CbLock);
     g_ClientCallbacks.clear();
+    g_ClientContextCallbacks.clear();
+    g_ClientNamedCallbacks.clear();
     g_ServerCallbacks.clear();
     g_ServerInternalCallbacks.clear();
 
@@ -310,6 +387,9 @@ extern "C" __declspec(dllexport) char* CS2ServerGUISW2_FormatMoveDetail(int* out
     if (!move || !move->has_data()) return CopyStringOut(outSize, "no data");
 
     bf_read buf(move->data().data(), move->data().size());
+    // This parser is best-effort for event-log display only. Some move payloads can be truncated
+    // or contain layouts we do not fully decode, so prefer a graceful overflow flag over a debug assert.
+    buf.SetAssertOnOverflow(false);
     std::string result;
 
     while (buf.GetNumBytesLeft() > 0)
@@ -693,7 +773,16 @@ extern "C" __declspec(dllexport) char* CS2ServerGUISW2_GetEntityFields(int* outS
 // ── Callback registration ───────────────────────────────────────────────
 
 extern "C" __declspec(dllexport) uint64_t CS2ServerGUISW2_RegisterClientCallback(void* fn) {
+    if (!fn || !EnsureClientFilterHookInstalled()) return 0;
     std::lock_guard lock(g_CbLock); uint64_t id = g_NextCbId++; g_ClientCallbacks.push_back({id, fn}); return id;
+}
+extern "C" __declspec(dllexport) uint64_t CS2ServerGUISW2_RegisterClientContextCallback(void* fn) {
+    if (!fn || !EnsureClientFilterHookInstalled()) return 0;
+    std::lock_guard lock(g_CbLock); uint64_t id = g_NextCbId++; g_ClientContextCallbacks.push_back({id, fn}); return id;
+}
+extern "C" __declspec(dllexport) uint64_t CS2ServerGUISW2_RegisterClientNamedCallback(void* fn) {
+    if (!fn || !EnsureClientFilterHookInstalled()) return 0;
+    std::lock_guard lock(g_CbLock); uint64_t id = g_NextCbId++; g_ClientNamedCallbacks.push_back({id, fn}); return id;
 }
 extern "C" __declspec(dllexport) uint64_t CS2ServerGUISW2_RegisterServerCallback(void* fn) {
     std::lock_guard lock(g_CbLock); uint64_t id = g_NextCbId++; g_ServerCallbacks.push_back({id, fn}); return id;
@@ -705,6 +794,8 @@ extern "C" __declspec(dllexport) void CS2ServerGUISW2_UnregisterCallback(uint64_
     std::lock_guard lock(g_CbLock);
     auto pred = [id](auto& c) { return c.id == id; };
     std::erase_if(g_ClientCallbacks, pred);
+    std::erase_if(g_ClientContextCallbacks, pred);
+    std::erase_if(g_ClientNamedCallbacks, pred);
     std::erase_if(g_ServerCallbacks, pred);
     std::erase_if(g_ServerInternalCallbacks, pred);
 }

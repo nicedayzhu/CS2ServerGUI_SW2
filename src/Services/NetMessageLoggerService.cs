@@ -54,12 +54,13 @@ public sealed class NetMessageLoggerService : IDisposable
         return _events.Where(e => e.Id > lastId).OrderBy(e => e.Id).ToList();
     }
 
-    public void LogIncomingMessage(string name, string data, int playerId, string senderName)
+    public void LogIncomingMessage(string name, string data, int messageId, int playerId, string senderName)
     {
         if (_isPaused) return;
         AddEvent(new NetMessageEvent
         {
             Id = Interlocked.Increment(ref _eventId),
+            MessageId = messageId,
             Direction = "incoming",
             Name = name,
             Data = data,
@@ -70,12 +71,13 @@ public sealed class NetMessageLoggerService : IDisposable
         });
     }
 
-    public void LogOutgoingMessage(string name, string data, int playerId)
+    public void LogOutgoingMessage(string name, string data, int messageId, int playerId)
     {
         if (_isPaused) return;
         AddEvent(new NetMessageEvent
         {
             Id = Interlocked.Increment(ref _eventId),
+            MessageId = messageId,
             Direction = "outgoing",
             Name = name,
             Data = data,

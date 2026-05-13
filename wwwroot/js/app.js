@@ -495,17 +495,18 @@ function renderEventLog() {
   if (eventFilter === 'incoming') filtered = events.filter(e => e.direction === 'incoming');
   else if (eventFilter === 'outgoing') filtered = events.filter(e => e.direction === 'outgoing');
   if (eventSearchText) filtered = filtered.filter(e => 
-    (e.name || '').toLowerCase().includes(eventSearchText) ||
+    formatEventName(e).toLowerCase().includes(eventSearchText) ||
     (e.data || '').toLowerCase().includes(eventSearchText) ||
     (e.senderName || '').toLowerCase().includes(eventSearchText));
 
   let html = '';
   for (const e of filtered) {
     const dirClass = e.direction === 'incoming' ? 'dir-in' : 'dir-out';
+    const displayName = formatEventName(e);
     html += `<tr data-id="${e.id}">
       <td>${esc(e.timestamp)}</td>
       <td class="${dirClass}">${e.direction === 'incoming' ? 'IN' : 'OUT'}</td>
-      <td>${esc(e.name)}</td>
+      <td>${esc(displayName)}</td>
       <td>${esc(e.senderName)}</td>
       <td>${e.size || 0}</td>
     </tr>`;
@@ -523,6 +524,13 @@ function renderEventLog() {
       }
     });
   });
+}
+
+function formatEventName(evt) {
+  const name = evt && evt.name ? String(evt.name) : '';
+  const messageId = evt && Number.isInteger(evt.messageId) ? evt.messageId : null;
+  if (messageId === null) return name;
+  return name ? name + ' [' + messageId + ']' : '[' + messageId + ']';
 }
 
 function addEventToLog(evt) {

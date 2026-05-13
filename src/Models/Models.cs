@@ -139,6 +139,9 @@ public sealed class NetMessageEvent
     [JsonPropertyName("id")]
     public long Id { get; set; }
 
+    [JsonPropertyName("messageId")]
+    public int MessageId { get; set; }
+
     [JsonPropertyName("direction")]
     public string Direction { get; set; } = "";
 
