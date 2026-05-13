@@ -334,6 +334,7 @@ public sealed class WebServerService : IDisposable
         _getRoutes["/api/status"] = _ => Task.FromResult<object?>(SafeCall(() => {
             var s = _entityBrowser.GetServerStatus();
             s.MapName = CS2ServerGUIPlugin.CurrentMapName ?? "";
+            s.IsEventLogging = !_netMessageLogger.IsPaused;
             return s;
         }));
         _getRoutes["/api/entities"] = _ => Task.FromResult<object?>(SafeCall(() => _entityBrowser.GetAllEntities()));

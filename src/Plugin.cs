@@ -3,7 +3,6 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Misc;
-using SwiftlyS2.Shared.NetMessages;
 using SwiftlyS2.Shared.Plugins;
 using CS2ServerGUI.Web;
 using CS2ServerGUI.Services;
@@ -55,10 +54,7 @@ public partial class CS2ServerGUIPlugin : BasePlugin
         // Raw net message hooks — catch ALL messages (like original C++ FilterMessage / SendNetMessage)
         RegisterNetHooks();
 
-        // High-level game events
-        Core.Event.OnClientConnected   += e => LogIn("player_connect", $"slot={e.PlayerId}", e.PlayerId);
-        Core.Event.OnClientPutInServer += e => LogIn("player_join", $"slot={e.PlayerId}", e.PlayerId);
-        Core.Event.OnClientDisconnected += e => LogIn("player_disconnect", $"slot={e.PlayerId}", e.PlayerId);
+        // Keep map state for the status API.
         Core.Event.OnMapLoad   += e => { CurrentMapName = e.MapName; };
         Core.Event.OnMapUnload += _ => { CurrentMapName = null; };
 
@@ -73,28 +69,33 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     {
         try
         {
+            var native = _native;
+            if (native == null)
+                return;
+
             // Incoming: Client → Server (like original Hook_FilterMessage)
-            _native.HookClientRaw((playerId, msgId, pMessage) =>
+            native.HookClientRaw((playerId, msgId, pMessage) =>
             {
-                var name = _native.GetMessageNameById(msgId);
                 if (msgId == CLC_MOVE_MSG_ID)
                 {
-                    var data = _native.FormatMoveDetail(pMessage);
+                    var data = native.FormatMoveDetail(pMessage);
+                    var name = "CCLCMsg_Move";
                     LogIn(name, data, playerId);
                 }
                 else
                 {
-                    var data = _native.DebugString(pMessage);
+                    var data = native.DebugString(pMessage);
+                    var name = ExtractMessageName(data, native.GetMessageNameById(msgId));
                     LogIn(name, data, playerId);
                 }
                 return HookResult.Continue;
             });
 
             // Outgoing: Server → Client (like original Hook_SendNetMessage)
-            _native.HookServerRaw((pPlayerMask, msgId, pMessage) =>
+            native.HookServerRaw((playerId, msgId, pMessage) =>
             {
-                var name = _native.GetMessageNameById(msgId);
-                var data = _native.DebugString(pMessage);
+                var data = native.DebugString(pMessage);
+                var name = ExtractMessageName(data, native.GetMessageNameById(msgId));
                 LogOut(name, data);
                 return HookResult.Continue;
             });
@@ -110,7 +111,23 @@ public partial class CS2ServerGUIPlugin : BasePlugin
         => _netMessageLogger?.LogOutgoingMessage(name, data, 0);
 
     private string GetPlayerName(int playerId)
-        => Core.PlayerManager.GetPlayer(playerId)?.Name ?? $"#{playerId}";
+        => playerId >= 0 && playerId < 65
+            ? Core.PlayerManager.GetPlayer(playerId)?.Name ?? $"#{playerId}"
+            : "client";
+
+    private static string ExtractMessageName(string data, string fallback)
+    {
+        if (!string.IsNullOrWhiteSpace(fallback))
+            return fallback;
+
+        if (string.IsNullOrWhiteSpace(data))
+            return "";
+
+        var firstLineEnd = data.IndexOf('\n');
+        var firstLine = firstLineEnd >= 0 ? data[..firstLineEnd] : data;
+        var bracket = firstLine.IndexOf(" [", StringComparison.Ordinal);
+        return bracket > 0 ? firstLine[..bracket].Trim() : firstLine.Trim();
+    }
 
     public override void Unload()
     {

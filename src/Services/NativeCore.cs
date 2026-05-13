@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Reflection;
 using SwiftlyS2.Shared.Misc;
 
 namespace CS2ServerGUI.Services;
@@ -26,7 +27,7 @@ public sealed class NativeCore : IDisposable
     private delegate int ClientCallbackDelegate(int playerId, int msgId, nint pMessage);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int ServerCallbackDelegate(nint pPlayerMask, int msgId, nint pMessage);
+    private delegate int ServerCallbackDelegate(int playerId, int msgId, nint pMessage);
 
     // ── Exported native functions ───────────────────────────────────────
     [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
@@ -87,6 +88,11 @@ public sealed class NativeCore : IDisposable
     // ── Active hooks ────────────────────────────────────────────────────
     private readonly List<HookEntry> _hooks = new();
     private static bool _started = false;
+    private static readonly Type? NativeNetMessagesType = Type.GetType("SwiftlyS2.Core.Natives.NativeNetMessages, SwiftlyS2.CS2", false);
+    private static readonly MethodInfo? AddClientHookMethod = NativeNetMessagesType?.GetMethod("AddNetMessageClientHook", BindingFlags.Public | BindingFlags.Static);
+    private static readonly MethodInfo? AddServerInternalHookMethod = NativeNetMessagesType?.GetMethod("AddNetMessageServerHookInternal", BindingFlags.Public | BindingFlags.Static);
+    private static readonly MethodInfo? RemoveClientHookMethod = NativeNetMessagesType?.GetMethod("RemoveNetMessageClientHook", BindingFlags.Public | BindingFlags.Static);
+    private static readonly MethodInfo? RemoveServerInternalHookMethod = NativeNetMessagesType?.GetMethod("RemoveNetMessageServerHookInternal", BindingFlags.Public | BindingFlags.Static);
 
     public int CNetMessageSize => CS2ServerGUISW2_GetCNetMessageSize();
 
@@ -151,18 +157,18 @@ public sealed class NativeCore : IDisposable
         var entry = new HookEntry();
         entry.ClientDelegate = (pid, msgId, pMsg) => (int)handler(pid, msgId, pMsg);
         entry.ClientPtr = Marshal.GetFunctionPointerForDelegate(entry.ClientDelegate);
-        entry.NativeId = CS2ServerGUISW2_RegisterClientCallback(entry.ClientPtr);
+        entry.NativeId = RegisterSwiftlyHook(AddClientHookMethod, entry.ClientPtr, () => CS2ServerGUISW2_RegisterClientCallback(entry.ClientPtr));
         entry.IsClient = true;
         _hooks.Add(entry);
         return entry.Guid;
     }
 
-    public Guid HookServerRaw(Func<nint, int, nint, HookResult> handler)
+    public Guid HookServerRaw(Func<int, int, nint, HookResult> handler)
     {
         var entry = new HookEntry();
-        entry.ServerDelegate = (mask, msgId, pMsg) => (int)handler(mask, msgId, pMsg);
+        entry.ServerDelegate = (playerId, msgId, pMsg) => (int)handler(playerId, msgId, pMsg);
         entry.ServerPtr = Marshal.GetFunctionPointerForDelegate(entry.ServerDelegate);
-        entry.NativeId = CS2ServerGUISW2_RegisterServerCallback(entry.ServerPtr);
+        entry.NativeId = RegisterSwiftlyHook(AddServerInternalHookMethod, entry.ServerPtr, () => CS2ServerGUISW2_RegisterServerInternalCallback(entry.ServerPtr));
         entry.IsClient = false;
         _hooks.Add(entry);
         return entry.Guid;
@@ -172,15 +178,47 @@ public sealed class NativeCore : IDisposable
     {
         var e = _hooks.Find(h => h.Guid == guid);
         if (e == null) return;
-        CS2ServerGUISW2_UnregisterCallback(e.NativeId);
+        UnregisterHook(e);
         _hooks.Remove(e);
     }
 
     public void Dispose()
     {
         foreach (var h in _hooks.ToList())
-            CS2ServerGUISW2_UnregisterCallback(h.NativeId);
+            UnregisterHook(h);
         _hooks.Clear();
+    }
+
+    private static ulong RegisterSwiftlyHook(MethodInfo? swiftlyMethod, nint callbackPtr, Func<ulong> fallback)
+    {
+        try
+        {
+            if (swiftlyMethod?.Invoke(null, [callbackPtr]) is ulong id)
+                return id;
+        }
+        catch
+        {
+        }
+
+        return fallback();
+    }
+
+    private static void UnregisterHook(HookEntry entry)
+    {
+        try
+        {
+            var removeMethod = entry.IsClient ? RemoveClientHookMethod : RemoveServerInternalHookMethod;
+            if (removeMethod != null)
+            {
+                removeMethod.Invoke(null, [entry.NativeId]);
+                return;
+            }
+        }
+        catch
+        {
+        }
+
+        CS2ServerGUISW2_UnregisterCallback(entry.NativeId);
     }
 
     private sealed class HookEntry

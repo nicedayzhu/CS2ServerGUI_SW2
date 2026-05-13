@@ -11,6 +11,7 @@ let entityFilterText = '';
 let eventSearchText = '';
 let refreshTimer = null;
 let authToken = '';
+let latestEventId = 0;
 
 // --- Init ---
 function init() {
@@ -22,10 +23,17 @@ function init() {
   setupPanels();
   setupActions();
   setupEventSearch();
-  fetchAll();
+  fetchAll().finally(connectWebSocket);
   fetchStatus();
-  connectWebSocket();
-  refreshTimer = setInterval(() => { fetchAll(); fetchStatus(); }, 2000);
+  refreshTimer = setInterval(() => {
+    fetchEntities();
+    fetchPlayers();
+    fetchEntityClasses();
+    fetchConVars();
+    fetchCommands();
+    fetchStringTables();
+    fetchStatus();
+  }, 2000);
   showWelcomeIfNeeded();
 }
 
@@ -169,6 +177,7 @@ function connectWebSocket() {
 
   ws.onopen = () => {
     setWSStatus(true);
+    syncEventsAfter(latestEventId);
   };
 
   ws.onmessage = (evt) => {
@@ -271,7 +280,19 @@ async function fetchEvents() {
     const resp = await apiFetch('/api/events');
     const events = await resp.json();
     window._events = events;
+    latestEventId = 0;
+    for (const evt of events || []) {
+      if ((evt.id || 0) > latestEventId) latestEventId = evt.id || 0;
+    }
     renderEventLog();
+  } catch(e) {}
+}
+
+async function syncEventsAfter(lastId) {
+  try {
+    const resp = await apiFetch('/api/events/after/' + lastId);
+    const events = await resp.json();
+    for (const evt of events || []) addEventToLog(evt);
   } catch(e) {}
 }
 
@@ -507,6 +528,8 @@ function renderEventLog() {
 function addEventToLog(evt) {
   if (eventPaused) return;
   if (!window._events) window._events = [];
+  if ((evt.id || 0) <= latestEventId && window._events.some(e => e.id === evt.id)) return;
+  if ((evt.id || 0) > latestEventId) latestEventId = evt.id || 0;
   window._events.unshift(evt);
   if (window._events.length > 5000) window._events.length = 5000;
   renderEventLog();
@@ -524,6 +547,7 @@ function toggleEventPause() {
 
 function clearEvents() {
   window._events = [];
+  latestEventId = 0;
   renderEventLog();
   document.getElementById('event-detail').textContent = 'Select an event to view details...';
   apiFetch('/api/events/clear').catch(() => {});

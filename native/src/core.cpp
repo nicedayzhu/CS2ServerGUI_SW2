@@ -197,12 +197,11 @@ static bool Hook_SendNetMessage(void* client, CNetMessage* cMsg, int bufType)
 
     auto* info = cMsg->GetNetMessage()->GetNetMessageInfo();
     int msgid = info ? info->m_MessageId : -1;
-    int slot = client ? ((INetworkMessageProcessingPreFilterCustom*)client)->GetPlayerSlot().Get() : 0;
 
     std::lock_guard lock(g_CbLock);
     for (auto& cb : g_ServerInternalCallbacks)
     {
-        int r = ((int(*)(int,int,void*))cb.fn)(slot, msgid, cMsg);
+        int r = ((int(*)(int,int,void*))cb.fn)(0, msgid, cMsg);
         if (r == 1) return true;
         if (r == 2) break;
     }
@@ -242,24 +241,6 @@ static bool InitInterfaces()
     // ICvar — obtained via SwiftlyS2 and passed from C#, not created here
     // g_pICvar stays null; caller passes icvarPtr directly to enumerate/unlock functions.
 
-    // FilterMessage — vtable idx 0 of CServerSideClient (inherits INetworkMessageProcessingPreFilterCustom)
-    void* sscVt = FindVirtualTable(g_hEngine2, "CServerSideClient", 0);
-    if (sscVt)
-    {
-        g_FilterVTable = *(void***)sscVt;
-        InstallVTableHook(g_FilterVTable, 0, (void*)Hook_FilterMessage, g_FilterOrig);
-        g_SendNetVTable = *(void***)sscVt;
-        InstallVTableHook(g_SendNetVTable, 15, (void*)Hook_SendNetMessage, g_SendNetOrig);
-    }
-
-    // PostEventAbstract — idx 8 of CGameEventSystem
-    void* geVt = FindVirtualTable(g_hEngine2, "CGameEventSystem", 0);
-    if (geVt)
-    {
-        g_PostEventVTable = *(void***)geVt;
-        InstallVTableHook(g_PostEventVTable, 8, (void*)Hook_PostEventAbstract, g_PostEventOrig);
-    }
-
     return g_pNetworkMessages != nullptr;
 }
 
@@ -289,13 +270,36 @@ extern "C" __declspec(dllexport) char* CS2ServerGUISW2_GetMessageNameById(int* o
     return CopyStringOut(outSize, netmsg->GetUnscopedName());
 }
 
+static std::string FormatNetMessageText(const CNetMessage* cmsg)
+{
+    if (!cmsg)
+        return "";
+
+    auto* netmsg = cmsg->GetNetMessage();
+    if (netmsg)
+    {
+        auto* info = netmsg->GetNetMessageInfo();
+        if (info && info->m_pBinding)
+        {
+            CUtlString text;
+            const char* result = info->m_pBinding->ToString(cmsg, text);
+            if (result && result[0])
+                return result;
+
+            const char* buffer = text.String();
+            if (buffer && buffer[0])
+                return buffer;
+        }
+    }
+
+    auto* proto = reinterpret_cast<const google::protobuf::MessageLite*>(cmsg->AsProto());
+    return proto ? proto->DebugString() : std::string();
+}
+
 extern "C" __declspec(dllexport) char* CS2ServerGUISW2_DebugString(int* outSize, void* pCNetMsg)
 {
     if (!pCNetMsg) return CopyStringOut(outSize, "");
-    auto* cmsg = (CNetMessage*)pCNetMsg;
-    auto* proto = cmsg->ToPB<google::protobuf::Message>();
-    if (!proto) return CopyStringOut(outSize, "");
-    return CopyStringOut(outSize, proto->DebugString());
+    return CopyStringOut(outSize, FormatNetMessageText((const CNetMessage*)pCNetMsg));
 }
 
 extern "C" __declspec(dllexport) char* CS2ServerGUISW2_FormatMoveDetail(int* outSize, void* pCNetMsg)
