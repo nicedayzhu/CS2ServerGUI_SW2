@@ -8,12 +8,12 @@ namespace CS2ServerGUI.Services;
 
 public class ConVarDumperService
 {
-    private readonly ISwiftlyCore _core;
+    private readonly NativeCore _native;
     private readonly ILogger _log;
 
-    public ConVarDumperService(ISwiftlyCore core)
+    public ConVarDumperService(ISwiftlyCore core, NativeCore native)
     {
-        _core = core;
+        _native = native;
         _log = core.LoggerFactory.CreateLogger("CS2ServerGUI.ConVarDumper");
     }
 
@@ -21,11 +21,11 @@ public class ConVarDumperService
     {
         try
         {
-            var json = _core.ConVar.EnumerateAllConVars();
+            var json = _native.EnumerateConVars();
             if (!string.IsNullOrEmpty(json) && json != "[]" && json.Length > 4)
                 return ParseConVarJson(json);
         }
-        catch (Exception ex) { _log.LogWarning(ex, "SwiftlyS2 ConVar enumeration failed"); }
+        catch (Exception ex) { _log.LogWarning(ex, "ConVar enumeration failed"); }
         return new();
     }
 
@@ -33,11 +33,11 @@ public class ConVarDumperService
     {
         try
         {
-            var json = _core.ConVar.EnumerateAllCommands();
+            var json = _native.EnumerateCommands();
             if (!string.IsNullOrEmpty(json) && json != "[]" && json.Length > 4)
                 return ParseCommandJson(json);
         }
-        catch (Exception ex) { _log.LogWarning(ex, "SwiftlyS2 Command enumeration failed"); }
+        catch (Exception ex) { _log.LogWarning(ex, "Command enumeration failed"); }
         return new();
     }
 

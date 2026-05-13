@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using CS2ServerGUI.Models;
@@ -9,36 +10,253 @@ public class EntityBrowserService
 {
     private readonly ISwiftlyCore _core;
     private readonly ILogger _logger;
+    private readonly NativeCore _native;
     private List<EntityClassInfo>? _entityClasses;
+    private Dictionary<string, List<SdkFieldDef>>? _sdkFields;  // all fields including inherited
+    private Dictionary<string, HashSet<string>>? _sdkBases;       // direct parent classes
 
-    public EntityBrowserService(ISwiftlyCore core)
+    private record SdkFieldDef(string Name, string Type, int Offset, bool Networked);
+
+    public EntityBrowserService(ISwiftlyCore core, NativeCore native)
     {
         _core = core;
+        _native = native;
         _logger = core.LoggerFactory.CreateLogger("CS2ServerGUI.EntityBrowser");
+        LoadSdkSchema(core.PluginPath);
     }
 
-    private Dictionary<long, uint>? _addrToIndex;
-    private DateTime _addrCacheTime;
-
-    private Dictionary<long, uint> GetEntityIndexMap()
+    private void LoadSdkSchema(string pluginDir)
     {
-        if (_addrToIndex != null && (DateTime.UtcNow - _addrCacheTime).TotalSeconds < 5)
-            return _addrToIndex;
-
-        var map = new Dictionary<long, uint>();
+        _sdkFields = new(StringComparer.OrdinalIgnoreCase);
+        _sdkBases = new(StringComparer.OrdinalIgnoreCase);
         try
         {
-            for (uint i = 0; i < 4096; i++)
+            var sdkPath = @"F:\csgoserver_win\cs2\game\csgo\addons\swiftlys2\gamedata\cs2\sdk.json";
+            _logger.LogWarning("LoadSdkSchema: checking {Path}", sdkPath);
+            if (!File.Exists(sdkPath)) { _logger.LogWarning("sdk.json not found at {Path}", sdkPath); return; }
+            var text = File.ReadAllText(sdkPath);
+            var json = System.Text.Json.JsonDocument.Parse(text);
+            var root = json.RootElement;
+            if (!root.TryGetProperty("classes", out var classes)) { _logger.LogWarning("no classes prop"); return; }
+
+            // First pass: read raw fields and base classes
+            var rawFields = new Dictionary<string, List<SdkFieldDef>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var cls in classes.EnumerateArray())
             {
-                var entity = _core.EntitySystem.GetEntityByIndex(i);
-                if (entity != null && entity.IsValid)
-                    map[(long)entity.Address] = i;
+                var name = cls.GetProperty("name").GetString();
+                if (string.IsNullOrEmpty(name)) continue;
+                var fields = new List<SdkFieldDef>();
+                if (cls.TryGetProperty("fields", out var flds))
+                {
+                    foreach (var f in flds.EnumerateArray())
+                    {
+                        var fName = f.GetProperty("name").GetString() ?? "";
+                        var fType = f.TryGetProperty("type", out var t) ? t.GetString() ?? "?" : "?";
+                        var fOff = f.TryGetProperty("offset", out var o) ? o.GetInt32() : 0;
+                        var fNet = f.TryGetProperty("networked", out var n) && n.GetBoolean();
+                        fields.Add(new SdkFieldDef(fName, fType, fOff, fNet));
+                    }
+                }
+                rawFields[name] = fields;
+                var bases = new List<string>();
+                if (cls.TryGetProperty("base_classes", out var bcs))
+                    foreach (var b in bcs.EnumerateArray()) bases.Add(b.GetString() ?? "");
+                _sdkBases[name] = new HashSet<string>(bases, StringComparer.OrdinalIgnoreCase);
+            }
+
+            // Second pass: merge fields from all ancestors
+            foreach (var (name, _) in rawFields)
+            {
+                var merged = new List<SdkFieldDef>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                MergeAncestorFields(name, rawFields, merged, seen, 0);
+                _sdkFields[name] = merged;
+            }
+
+            _logger.LogWarning("Loaded {Count} classes from sdk.json (with inheritance)", _sdkFields.Count);
+        }
+        catch (Exception ex) { _logger.LogWarning(ex, "Failed to load sdk.json"); }
+    }
+
+    private void MergeAncestorFields(string className, Dictionary<string, List<SdkFieldDef>> raw,
+        List<SdkFieldDef> merged, HashSet<string> seen, int depth)
+    {
+        if (depth > 10 || !raw.TryGetValue(className, out var fields)) return;
+        // Process bases first (parents before own fields)
+        if (_sdkBases != null && _sdkBases.TryGetValue(className, out var bases))
+            foreach (var b in bases) MergeAncestorFields(b, raw, merged, seen, depth + 1);
+        // Add own fields
+        foreach (var f in fields)
+            if (seen.Add(f.Name)) merged.Add(f);
+    }
+
+    private List<SchemaFieldInfo> GetEntityFieldsByPtrLegacy(string ptrStr)
+    {
+        var result = new List<SchemaFieldInfo>();
+        try
+        {
+            if (!long.TryParse(ptrStr.Replace("0x", "").Replace("0X", ""),
+                System.Globalization.NumberStyles.HexNumber, null, out var targetAddr) || targetAddr == 0)
+                return result;
+
+            var className = _core.Memory.GetObjectPtrVtableName((nint)targetAddr);
+            if (string.IsNullOrEmpty(className)) return result;
+
+            // Read fields from sdk.json (flat fields)
+            if (_sdkFields != null && _sdkFields.TryGetValue(className, out var sdkDefs))
+            {
+                foreach (var def in sdkDefs)
+                {
+                    try
+                    {
+                        var fieldPtr = (nint)(targetAddr + def.Offset);
+                        var value = ReadFieldValue(fieldPtr, def.Type);
+                        var info = new SchemaFieldInfo
+                        {
+                            Name = def.Name,
+                            Type = def.Type,
+                            Offset = def.Offset,
+                            Value = value,
+                            IsNetworked = def.Networked
+                        };
+
+                        // If this is a nested class type, try to walk it recursively
+                        if (def.Type is not ("int32" or "uint32" or "int64" or "uint64"
+                            or "int16" or "uint16" or "int8" or "uint8" or "char" or "byte"
+                            or "bool" or "float32" or "float64" or "float" or "double"
+                            or "Vector" or "QAngle" or "Color" or "CUtlString" or "string"
+                            or "CHandle" or "CEntityHandle" or "ptr"))
+                        {
+                            var childClassName = def.Type;
+                            if (_sdkFields.TryGetValue(childClassName, out var childDefs))
+                            {
+                                var children = new List<SchemaFieldInfo>();
+                                foreach (var cd in childDefs.Take(50))
+                                {
+                                    try
+                                    {
+                                        var cptr = (nint)(fieldPtr + cd.Offset);
+                                        children.Add(new SchemaFieldInfo
+                                        {
+                                            Name = cd.Name,
+                                            Type = cd.Type,
+                                            Offset = cd.Offset,
+                                            Value = ReadFieldValue(cptr, cd.Type),
+                                            IsNetworked = cd.Networked
+                                        });
+                                    }
+                                    catch { }
+                                }
+                                if (children.Count > 0) info.Children = children;
+                            }
+                        }
+                        result.Add(info);
+                    }
+                    catch { }
+                }
+            }
+
+            // Also walk generated Impl properties if available
+            if (result.Count == 0)
+            {
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (asm.GetName().Name != "SwiftlyS2.CS2") continue;
+                    var implType = asm.GetType($"SwiftlyS2.Generated.Schemas.Classes.{className}Impl");
+                    if (implType == null) break;
+                    var method = typeof(SwiftlyS2.Shared.Memory.IMemoryService)
+                        .GetMethod("ToSchemaClass")!.MakeGenericMethod(implType);
+                    var schemaObj = method.Invoke(_core.Memory, [(nint)targetAddr]);
+                    if (schemaObj != null)
+                        result.AddRange(WalkSchemaProperties(schemaObj, implType, (nint)targetAddr, 0));
+                    break;
+                }
             }
         }
+        catch (Exception ex) { _logger.LogWarning(ex, "Error reading entity fields"); }
+        return result;
+    }
+
+    private static unsafe string ReadCharString(nint ptr)
+    {
+        if (ptr == IntPtr.Zero) return "";
+        var span = new ReadOnlySpan<byte>((void*)ptr, 256);
+        int len = span.IndexOf((byte)0);
+        if (len < 0) len = 256;
+        return System.Text.Encoding.UTF8.GetString(span[..len]);
+    }
+
+    private static unsafe string ReadFieldValue(nint ptr, string type)
+    {
+        if (ptr == IntPtr.Zero) return "null";
+        return type switch
+        {
+            "char" => ReadCharString(ptr),
+            "bool" => (*(byte*)ptr != 0).ToString().ToLower(),
+            "int8" => (*(sbyte*)ptr).ToString(),
+            "uint8" or "byte" => (*(byte*)ptr).ToString(),
+            "int16" => (*(short*)ptr).ToString(),
+            "uint16" => (*(ushort*)ptr).ToString(),
+            "int32" or "int" => (*(int*)ptr).ToString(),
+            "uint32" or "uint" => (*(uint*)ptr).ToString(),
+            "int64" or "long" => (*(long*)ptr).ToString(),
+            "uint64" or "ulong" => (*(ulong*)ptr).ToString(),
+            "float" or "float32" => (*(float*)ptr).ToString("F4"),
+            "double" or "float64" => (*(double*)ptr).ToString("F4"),
+            "Vector" => $"{(*(float*)(ptr)):F2} {(*(float*)(ptr + 4)):F2} {(*(float*)(ptr + 8)):F2}",
+            "QAngle" => $"{(*(float*)(ptr)):F2} {(*(float*)(ptr + 4)):F2} {(*(float*)(ptr + 8)):F2}",
+            "Color" => $"{*(byte*)(ptr)} {*(byte*)(ptr + 1)} {*(byte*)(ptr + 2)} {*(byte*)(ptr + 3)}",
+            "CUtlString" or "string" => Marshal.PtrToStringAnsi(*(nint*)ptr) ?? "",
+            "CHandle" or "CEntityHandle" => $"0x{*(ulong*)ptr:X}",
+            _ => $"0x{*(long*)ptr:X}"
+        };
+    }
+
+    private List<SchemaFieldInfo> WalkSchemaProperties(object obj, Type type, nint baseAddr, int depth)
+    {
+        if (depth > 3 || obj == null) return new();
+        var result = new List<SchemaFieldInfo>();
+        // Read offset map from Impl static fields
+        var offsetMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in type.GetFields(BindingFlags.NonPublic | BindingFlags.Static))
+        {
+            if (!f.Name.EndsWith("Offset")) continue;
+            var val = f.GetValue(null) as nint?;
+            if (val.HasValue)
+                offsetMap[f.Name.Replace("_", "").Replace("Offset", "")] = (int)val.Value;
+        }
+
+        foreach (var prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (prop.Name is "Address" or "Recipients" or "IsManuallyAllocated") continue;
+            try
+            {
+                var value = prop.GetValue(obj);
+                var info = new SchemaFieldInfo
+                {
+                    Name = prop.Name,
+                    Type = prop.PropertyType.Name,
+                    Offset = offsetMap.TryGetValue(prop.Name, out var off) ? off : 0,
+                    Value = value?.ToString() ?? "null",
+                    IsNetworked = type.GetMethod($"{prop.Name}Updated") != null
+                };
+                if (value != null && !value.GetType().IsPrimitive && value.GetType() != typeof(string)
+                    && depth < 2 && value is not System.Collections.IEnumerable)
+                {
+                    info.Children = WalkSchemaProperties(value, value.GetType(), baseAddr, depth + 1);
+                }
+                result.Add(info);
+            }
+            catch { }
+        }
+        return result;
+    }
+
+    private string GetClassName(SwiftlyS2.Shared.SchemaDefinitions.CEntityInstance entity)
+    {
+        try { var name = _core.Memory.GetObjectPtrVtableName(entity.Address); if (!string.IsNullOrEmpty(name)) return name; }
         catch { }
-        _addrToIndex = map;
-        _addrCacheTime = DateTime.UtcNow;
-        return map;
+        return entity.GetType().Name;
     }
 
     public List<EntityInfo> GetAllEntities()
@@ -46,33 +264,16 @@ public class EntityBrowserService
         var result = new List<EntityInfo>();
         try
         {
-            var addrToIndex = GetEntityIndexMap();
             var snapshot = _core.EntitySystem.GetAllEntities().ToArray();
             foreach (var entity in snapshot)
             {
                 if (!entity.IsValid) continue;
-                var vtableName = GetClassName(entity);
-                string? dn = null;
-                try
-                {
-                    var identity = entity.Entity;
-                    if (identity != null)
-                    {
-                        var dp = identity.GetType().GetProperty("DesignerName");
-                        if (dp != null) dn = dp.GetValue(identity) as string;
-                    }
-                }
-                catch { }
-                var addr = (long)entity.Address;
-                addrToIndex.TryGetValue(addr, out var entityIndex);
                 result.Add(new EntityInfo
                 {
-                    Index = entityIndex,
-                    Serial = 0,
-                    Handle = $"0x{addr:X}",
-                    ClassName = vtableName,
-                    DesignerName = !string.IsNullOrEmpty(dn) ? dn : vtableName,
-                    EntityPtr = $"0x{addr:X}"
+                    Index = entity.Index,
+                    ClassName = GetClassName(entity),
+                    DesignerName = entity.DesignerName ?? "",
+                    EntityPtr = $"0x{(long)entity.Address:X}"
                 });
             }
         }
@@ -82,7 +283,6 @@ public class EntityBrowserService
 
     public List<SchemaFieldInfo> GetEntityFields(uint listIndex)
     {
-        // Look up entity by entity system index
         try
         {
             var entity = _core.EntitySystem.GetEntityByIndex(listIndex);
@@ -101,157 +301,66 @@ public class EntityBrowserService
         var result = new List<SchemaFieldInfo>();
         try
         {
-            if (long.TryParse(ptrStr.Replace("0x", "").Replace("0X", ""),
-                System.Globalization.NumberStyles.HexNumber, null, out var targetAddr) && targetAddr != 0)
+            if (!long.TryParse(ptrStr.Replace("0x", "").Replace("0X", ""),
+                System.Globalization.NumberStyles.HexNumber, null, out var targetAddr) || targetAddr == 0)
+                return result;
+
+            var className = _core.Memory.GetObjectPtrVtableName((nint)targetAddr);
+            _logger.LogWarning("GetFieldsByPtr: class={Class} inSdk={InSdk}", className ?? "(null)", className != null && _sdkFields != null && _sdkFields.ContainsKey(className));
+            if (string.IsNullOrEmpty(className)) return result;
+
+            // Read fields from sdk.json (with inherited fields)
+            if (_sdkFields != null && _sdkFields.TryGetValue(className, out var sdkDefs))
             {
-                // Try native schema walker via SwiftlyS2
-                try
+                foreach (var def in sdkDefs)
                 {
-                    var className = _core.Memory.GetObjectPtrVtableName((nint)targetAddr);
-                    var nativeJson = _core.Memory.GetEntityFields((IntPtr)targetAddr, className ?? "");
-                    _logger.LogDebug("Schema ptr=0x{Ptr:X} jsonLen={Len}", targetAddr, nativeJson?.Length ?? -1);
-                    if (!string.IsNullOrEmpty(nativeJson) && nativeJson.Length > 4 && nativeJson != "[]")
+                    try
                     {
-                        using var doc = System.Text.Json.JsonDocument.Parse(nativeJson);
-                        ParseSchemaArray(doc.RootElement, result);
-                        if (result.Count > 0) return result;
+                        var fieldPtr = (nint)(targetAddr + def.Offset);
+                        var value = ReadFieldValue(fieldPtr, def.Type);
+                        var info = new SchemaFieldInfo
+                        {
+                            Name = def.Name,
+                            Type = def.Type,
+                            Offset = def.Offset,
+                            Value = value,
+                            IsNetworked = def.Networked
+                        };
+
+                        // Nest if type is a known class
+                        if (def.Type is not ("int32" or "uint32" or "int64" or "uint64"
+                            or "int16" or "uint16" or "int8" or "uint8" or "char" or "byte"
+                            or "bool" or "float32" or "float64" or "float" or "double"
+                            or "Vector" or "QAngle" or "Color" or "CUtlString" or "string"
+                            or "CHandle" or "CEntityHandle" or "ptr"))
+                        {
+                            if (_sdkFields.TryGetValue(def.Type, out var childDefs))
+                            {
+                                var children = new List<SchemaFieldInfo>();
+                                foreach (var cd in childDefs.Take(50))
+                                {
+                                    try
+                                    {
+                                        var cptr = (nint)(fieldPtr + cd.Offset);
+                                        children.Add(new SchemaFieldInfo
+                                        {
+                                            Name = cd.Name, Type = cd.Type, Offset = cd.Offset,
+                                            Value = ReadFieldValue(cptr, cd.Type), IsNetworked = cd.Networked
+                                        });
+                                    }
+                                    catch { }
+                                }
+                                if (children.Count > 0) info.Children = children;
+                            }
+                        }
+                        result.Add(info);
                     }
-                }
-                catch (Exception ex) { _logger.LogWarning(ex, "SwiftlyS2 schema walker failed"); }
-            }
-        }
-        catch { }
-
-        // Fallback: C# reflection-based field reading
-        return GetEntityFieldsByPtrLegacy(ptrStr);
-    }
-
-    private static void ParseSchemaArray(System.Text.Json.JsonElement el, List<SchemaFieldInfo> result)
-    {
-        foreach (var field in el.EnumerateArray())
-        {
-            var info = new SchemaFieldInfo
-            {
-                Name = field.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
-                Type = field.TryGetProperty("type", out var t) ? t.GetString() ?? "" : "",
-                Offset = field.TryGetProperty("offset", out var o) ? o.GetInt32() : 0,
-                Value = field.TryGetProperty("value", out var v) ? v.GetString() ?? "" : "",
-            };
-            if (field.TryGetProperty("children", out var children) && children.GetArrayLength() > 0)
-            {
-                var kids = new List<SchemaFieldInfo>();
-                ParseSchemaArray(children, kids);
-                info.Children = kids;
-            }
-            result.Add(info);
-        }
-    }
-
-    private List<SchemaFieldInfo> GetEntityFieldsByPtrLegacy(string ptrStr)
-    {
-        var result = new List<SchemaFieldInfo>();
-        try
-        {
-            long targetAddr = 0;
-            if (long.TryParse(ptrStr.Replace("0x", "").Replace("0X", ""), System.Globalization.NumberStyles.HexNumber, null, out var addr))
-                targetAddr = addr;
-            var snapshot = _core.EntitySystem.GetAllEntities().ToArray();
-            foreach (var entity in snapshot)
-            {
-                if (!entity.IsValid) continue;
-                if (targetAddr != 0 && (long)entity.Address != targetAddr) continue;
-                result.AddRange(GetFieldsFromEntity(entity, entity.Address, 0));
-                break;
-            }
-        }
-        catch (Exception ex) { _logger.LogWarning(ex, "Error getting entity fields"); }
-        return result;
-    }
-
-    private string GetClassName(SwiftlyS2.Shared.SchemaDefinitions.CEntityInstance entity)
-    {
-        try { var name = _core.Memory.GetObjectPtrVtableName(entity.Address); if (!string.IsNullOrEmpty(name)) return name; }
-        catch { }
-        return entity.GetType().Name;
-    }
-
-    private List<SchemaFieldInfo> GetFieldsFromEntity(object entity, IntPtr baseAddress, int depth)
-    {
-        if (depth > 3) return new();
-        var result = new List<SchemaFieldInfo>();
-        try
-        {
-            // Build offset map from Impl static fields
-            var offsetMap = new Dictionary<string, int>();
-            try
-            {
-                foreach (var f in entity.GetType().GetFields(BindingFlags.NonPublic | BindingFlags.Static))
-                {
-                    if (!f.Name.EndsWith("Offset")) continue;
-                    var val = f.GetValue(null) as nint?;
-                    if (val.HasValue)
-                        offsetMap[f.Name.Replace("_", "").Replace("Offset", "")] = (int)val.Value;
+                    catch { }
                 }
             }
-            catch { }
-
-            var entityType = entity.GetType();
-            if (entityType.Name.EndsWith("Impl")) entityType = entityType.GetInterfaces().FirstOrDefault(i => !i.Name.EndsWith("Impl") && !i.Name.StartsWith("I")) ?? entityType;
-            var skipNames = new HashSet<string> { "Address", "IsValid", "Item", "Entity", "EntityInstance", "EntityHandle",
-                "Prev", "Next", "PrevByClass", "IsFakeClient" };
-            var props = entityType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
-            foreach (var prop in props)
-            {
-                if (skipNames.Contains(prop.Name) || prop.GetIndexParameters().Length > 0) continue;
-                try
-                {
-                    var value = prop.GetValue(entity);
-                    var typeName = SimplifyType(prop.PropertyType);
-                    var valueStr = FormatValue(value);
-                    int offset = offsetMap.TryGetValue(prop.Name, out var o) ? o : EstimateOffset(entity, prop);
-                    bool networked = entityType.GetMethod(prop.Name + "Updated") != null;
-                    var field = new SchemaFieldInfo { Name = prop.Name, Type = typeName, Value = valueStr, Offset = offset, IsNetworked = networked };
-                    if (value != null && depth < 3 && !IsLeafType(prop.PropertyType))
-                    {
-                        if (value is SwiftlyS2.Shared.Natives.INativeHandle handle && handle.IsValid && handle.Address != IntPtr.Zero)
-                            try { field.Children = GetFieldsFromObject(value, depth + 1); } catch { }
-                        else try { field.Children = GetFieldsFromObject(value, depth + 1); } catch { }
-                    }
-                    result.Add(field);
-                }
-                catch { }
-            }
         }
-        catch { }
+        catch (Exception ex) { _logger.LogWarning(ex, "Error reading entity fields"); }
         return result;
-    }
-
-    private List<SchemaFieldInfo> GetFieldsFromObject(object obj, int depth)
-    {
-        var result = new List<SchemaFieldInfo>();
-        if (obj is not SwiftlyS2.Shared.Natives.INativeHandle) return result;
-        try
-        {
-            foreach (var prop in obj.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance).Take(30))
-            {
-                if (prop.Name is "Address" or "IsValid" || prop.GetIndexParameters().Length > 0) continue;
-                try { var v = prop.GetValue(obj); if (v != null) result.Add(new SchemaFieldInfo { Name = prop.Name, Type = SimplifyType(prop.PropertyType), Value = FormatValue(v), Offset = 0 }); } catch { }
-            }
-        }
-        catch { }
-        return result;
-    }
-
-    private static int EstimateOffset(object entity, PropertyInfo prop)
-    {
-        try
-        {
-            var props = entity.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.GetIndexParameters().Length == 0).ToList();
-            int idx = props.IndexOf(prop), offset = 0;
-            for (int i = 0; i < idx; i++) { var t = props[i].PropertyType; offset += t.IsValueType ? (t == typeof(bool) || t == typeof(byte) ? 1 : t == typeof(short) || t == typeof(ushort) ? 2 : t == typeof(int) || t == typeof(uint) || t == typeof(float) ? 4 : 8) : 8; }
-            return offset;
-        }
-        catch { return 0; }
     }
 
     public List<EntityClassInfo> GetEntityClasses()

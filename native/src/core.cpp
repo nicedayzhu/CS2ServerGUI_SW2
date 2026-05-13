@@ -1,0 +1,619 @@
+/**
+ * CS2ServerGUISW2.dll — Native companion DLL for CS2ServerGUI_SW2
+ *
+ * Provides raw net message hooks, ConVar/Command enumeration & unlock,
+ * entity schema field walking, and protobuf debug helpers.
+ */
+
+#include <Windows.h>
+#include <Psapi.h>
+#include <vector>
+#include <map>
+#include <string>
+#include <mutex>
+#include <functional>
+
+// Engine SDK
+#include <public/engine/igameeventsystem.h>
+#include <public/networksystem/inetworkmessages.h>
+#include <public/networksystem/inetworkserializer.h>
+#include <public/icvar.h>
+#include <public/entity2/entitysystem.h>
+#include <public/schemasystem/schemasystem.h>
+#include <tier1/convar.h>
+#include <tier1/bitbuf.h>
+
+// Protobuf
+#ifdef GetMessage
+#undef GetMessage
+#endif
+#include <google/protobuf/message.h>
+#include "netmessages.pb.h"
+#include "usercmd.pb.h"
+#include "cs_usercmd.pb.h"
+#include "serversideclient.h"
+
+// ── Minimal vtable finder via RTTI (stripped from CModule) ──────────
+
+static void* FindVirtualTable(HMODULE hModule, const std::string& name, int32_t offset = 0)
+{
+    // Get module info
+    MODULEINFO modInfo;
+    if (!GetModuleInformation(GetCurrentProcess(), hModule, &modInfo, sizeof(modInfo))) return nullptr;
+    uint8_t* base = (uint8_t*)modInfo.lpBaseOfDll;
+
+    // Parse PE sections
+    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)hModule;
+    IMAGE_NT_HEADERS64* nt = (IMAGE_NT_HEADERS64*)((uintptr_t)hModule + dos->e_lfanew);
+    IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+
+    void* dataSec = nullptr;   size_t dataSize = 0;
+    void* rdataSec = nullptr;  size_t rdataSize = 0;
+
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++)
+    {
+        std::string secName((char*)sec[i].Name, 8);
+        void* secPtr = (void*)((uintptr_t)base + sec[i].VirtualAddress);
+        if (secName.find(".data") == 0 && secName.size() <= 6) { dataSec = secPtr; dataSize = sec[i].SizeOfRawData; }
+        if (secName.find(".rdata") == 0) { rdataSec = secPtr; rdataSize = sec[i].SizeOfRawData; }
+    }
+    if (!dataSec || !rdataSec) return nullptr;
+
+    // Find RTTI type descriptor string ".?AV<name>@@" in .data
+    std::string decorated = ".?AV" + name + "@@";
+    void* typeDesc = nullptr;
+    for (size_t i = 0; i < dataSize - decorated.size(); i++)
+    {
+        if (memcmp((uint8_t*)dataSec + i, decorated.c_str(), decorated.size() + 1) == 0)
+        {
+            typeDesc = (void*)((uint8_t*)dataSec + i);
+            break;
+        }
+    }
+    if (!typeDesc) return nullptr;
+
+    // typeDesc points to the string; type_info is 0x10 before it
+    uint32_t rttiRva = (uint32_t)((uintptr_t)typeDesc - 0x10 - (uintptr_t)base);
+
+    // Find complete object locator pointing to this type descriptor in .rdata
+    for (size_t i = 0; i < rdataSize - sizeof(uint32_t); i++)
+    {
+        if (*(uint32_t*)((uint8_t*)rdataSec + i) != rttiRva) continue;
+
+        // Check COL header (should be 1) and vtable offset
+        uintptr_t colHeader = (uintptr_t)((uint8_t*)rdataSec + i) - 0xC;
+        if (*(int32_t*)colHeader != 1) continue;  // COL signature must be 1
+        if (*(int32_t*)(colHeader + 0x4) != offset) continue;  // vtable offset
+
+        // Find vtable pointing to this COL in .rdata
+        for (size_t j = 0; j < rdataSize - sizeof(void*); j++)
+        {
+            if (*(void**)((uint8_t*)rdataSec + j) == (void*)colHeader)
+                return (void*)((uint8_t*)rdataSec + j + 0x8);
+        }
+    }
+    return nullptr;
+}
+
+// ── String helpers ──────────────────────────────────────────────────────
+static char* CopyStringOut(int* outSize, const std::string& str)
+{
+    *outSize = (int)str.size();
+    size_t bytes = str.size() + 1;
+    auto* buf = (char*)CoTaskMemAlloc(bytes);
+    if (buf) { memcpy(buf, str.data(), str.size()); buf[str.size()] = 0; }
+    return buf;
+}
+
+// ── Engine interfaces ──────────────────────────────────────────────────
+static HMODULE g_hEngine2 = nullptr;
+static INetworkMessages* g_pNetworkMessages = nullptr;
+static ICvar* g_pICvar = nullptr;
+
+// g_pSchemaSystem is declared by s2sdk (DECLARE_TIER2_INTERFACE in interfaces.h)
+// We reference it directly — it's initialized by the engine before any plugin loads.
+
+// ── VTable hook helpers ─────────────────────────────────────────────────
+static bool InstallVTableHook(void** vtable, int index, void* replacement, void*& origOut)
+{
+    origOut = vtable[index];
+    DWORD old;
+    VirtualProtect(&vtable[index], sizeof(void*), PAGE_EXECUTE_READWRITE, &old);
+    vtable[index] = replacement;
+    VirtualProtect(&vtable[index], sizeof(void*), old, &old);
+    return true;
+}
+
+// ── Callback storage ────────────────────────────────────────────────────
+struct ClientCB { uint64_t id; void* fn; };
+struct ServerCB { uint64_t id; void* fn; };
+static std::vector<ClientCB> g_ClientCallbacks;
+static std::vector<ServerCB> g_ServerCallbacks;
+static std::vector<ServerCB> g_ServerInternalCallbacks;
+static uint64_t g_NextCbId = 1;
+static std::mutex g_CbLock;
+
+// ── Hook state ──────────────────────────────────────────────────────────
+static void* g_FilterOrig = nullptr;
+static void* g_SendNetOrig = nullptr;
+static void* g_PostEventOrig = nullptr;
+static void** g_FilterVTable = nullptr;
+static void** g_SendNetVTable = nullptr;
+static void** g_PostEventVTable = nullptr;
+static int g_FilterIdx = 0;
+static int g_SendNetIdx = 15;
+static int g_PostEventIdx = 8;
+static bool g_PostEventBypass = false;
+
+// ── Hook implementations ────────────────────────────────────────────────
+
+typedef bool (*FilterFn)(void*, CNetMessage*, void*);
+typedef bool (*SendNetFn)(void*, CNetMessage*, int);
+typedef void (*PostEventFn)(void*, int, bool, int, const uint64*, INetworkMessageInternal*, const CNetMessage*, unsigned long, int);
+
+static bool Hook_FilterMessage(void* client, CNetMessage* cMsg, void* netchan)
+{
+    if (!cMsg) return ((FilterFn)g_FilterOrig)(client, cMsg, netchan);
+
+    auto* info = cMsg->GetNetMessage()->GetNetMessageInfo();
+    int msgid = info ? info->m_MessageId : -1;
+    int slot = client ? ((INetworkMessageProcessingPreFilterCustom*)client)->GetPlayerSlot().Get() : 0;
+
+    std::lock_guard lock(g_CbLock);
+    for (auto& cb : g_ClientCallbacks)
+    {
+        int r = ((int(*)(int,int,void*))cb.fn)(slot, msgid, cMsg);
+        if (r == 1) return true;
+        if (r == 2) break;
+    }
+    return ((FilterFn)g_FilterOrig)(client, cMsg, netchan);
+}
+
+static bool Hook_SendNetMessage(void* client, CNetMessage* cMsg, int bufType)
+{
+    if (!cMsg) return ((SendNetFn)g_SendNetOrig)(client, cMsg, bufType);
+
+    auto* info = cMsg->GetNetMessage()->GetNetMessageInfo();
+    int msgid = info ? info->m_MessageId : -1;
+    int slot = client ? ((INetworkMessageProcessingPreFilterCustom*)client)->GetPlayerSlot().Get() : 0;
+
+    std::lock_guard lock(g_CbLock);
+    for (auto& cb : g_ServerInternalCallbacks)
+    {
+        int r = ((int(*)(int,int,void*))cb.fn)(slot, msgid, cMsg);
+        if (r == 1) return true;
+        if (r == 2) break;
+    }
+    return ((SendNetFn)g_SendNetOrig)(client, cMsg, bufType);
+}
+
+static void Hook_PostEventAbstract(void* _this, int nSlot, bool bLocal, int nClients,
+    const uint64* clients, INetworkMessageInternal* pEvent, const CNetMessage* pData,
+    unsigned long nSize, int bufType)
+{
+    if (!g_PostEventBypass && pEvent && pData)
+    {
+        int msgid = pEvent->GetNetMessageInfo()->m_MessageId;
+        std::lock_guard lock(g_CbLock);
+        for (auto& cb : g_ServerCallbacks)
+        {
+            int r = ((int(*)(uint64_t*,int,void*))cb.fn)(const_cast<uint64_t*>(clients), msgid, (void*)pData);
+            if (r == 1) return;
+            if (r == 2) break;
+        }
+    }
+    ((PostEventFn)g_PostEventOrig)(_this, nSlot, bLocal, nClients, clients, pEvent, pData, nSize, bufType);
+}
+
+// ── Init ────────────────────────────────────────────────────────────────
+
+static bool InitInterfaces()
+{
+    g_hEngine2 = GetModuleHandleA("engine2.dll");
+    if (!g_hEngine2) return false;
+
+    auto CreateIf = (void*(*)(const char*,int*))GetProcAddress(g_hEngine2, "CreateInterface");
+    if (!CreateIf) return false;
+
+    g_pNetworkMessages = (INetworkMessages*)CreateIf("NetworkMessagesVersion001", nullptr);
+
+    // ICvar for ConVar/Command enumeration
+    g_pICvar = (ICvar*)CreateIf("VEngineCvar007", nullptr);
+    g_pCVar = g_pICvar; // needed by FOR_EACH_CONVAR macro
+    g_pSchemaSystem = (CSchemaSystem*)CreateIf("SchemaSystem_001", nullptr);
+
+    // FilterMessage — vtable idx 0 of CServerSideClient (inherits INetworkMessageProcessingPreFilterCustom)
+    void* sscVt = FindVirtualTable(g_hEngine2, "CServerSideClient", 0);
+    if (sscVt)
+    {
+        g_FilterVTable = *(void***)sscVt;
+        InstallVTableHook(g_FilterVTable, 0, (void*)Hook_FilterMessage, g_FilterOrig);
+        g_SendNetVTable = *(void***)sscVt;
+        InstallVTableHook(g_SendNetVTable, 15, (void*)Hook_SendNetMessage, g_SendNetOrig);
+    }
+
+    // PostEventAbstract — idx 8 of CGameEventSystem
+    void* geVt = FindVirtualTable(g_hEngine2, "CGameEventSystem", 0);
+    if (geVt)
+    {
+        g_PostEventVTable = *(void***)geVt;
+        InstallVTableHook(g_PostEventVTable, 8, (void*)Hook_PostEventAbstract, g_PostEventOrig);
+    }
+
+    return g_pNetworkMessages != nullptr;
+}
+
+// ── Exported API ─────────────────────────────────────────────────────────
+
+extern "C" __declspec(dllexport) bool CS2ServerGUISW2_Startup() { return InitInterfaces(); }
+
+extern "C" __declspec(dllexport) void CS2ServerGUISW2_Shutdown()
+{
+    std::lock_guard lock(g_CbLock);
+    g_ClientCallbacks.clear();
+    g_ServerCallbacks.clear();
+    g_ServerInternalCallbacks.clear();
+
+    if (g_FilterVTable && g_FilterOrig) { g_FilterVTable[0] = g_FilterOrig; }
+    if (g_SendNetVTable && g_SendNetOrig) { g_SendNetVTable[15] = g_SendNetOrig; }
+    if (g_PostEventVTable && g_PostEventOrig) { g_PostEventVTable[8] = g_PostEventOrig; }
+}
+
+extern "C" __declspec(dllexport) int CS2ServerGUISW2_GetCNetMessageSize() { return sizeof(CNetMessage); }
+
+extern "C" __declspec(dllexport) char* CS2ServerGUISW2_GetMessageNameById(int* outSize, int msgId)
+{
+    if (!g_pNetworkMessages) return CopyStringOut(outSize, "");
+    auto* netmsg = g_pNetworkMessages->FindNetworkMessageById(msgId);
+    if (!netmsg) return CopyStringOut(outSize, "");
+    return CopyStringOut(outSize, netmsg->GetUnscopedName());
+}
+
+extern "C" __declspec(dllexport) char* CS2ServerGUISW2_DebugString(int* outSize, void* pCNetMsg)
+{
+    if (!pCNetMsg) return CopyStringOut(outSize, "");
+    auto* cmsg = (CNetMessage*)pCNetMsg;
+    auto* proto = cmsg->ToPB<google::protobuf::Message>();
+    if (!proto) return CopyStringOut(outSize, "");
+    return CopyStringOut(outSize, proto->DebugString());
+}
+
+extern "C" __declspec(dllexport) char* CS2ServerGUISW2_FormatMoveDetail(int* outSize, void* pCNetMsg)
+{
+    if (!pCNetMsg) return CopyStringOut(outSize, "");
+    auto* cmsg = (CNetMessage*)pCNetMsg;
+    auto* move = cmsg->ToPB<CCLCMsg_Move>();
+    if (!move || !move->has_data()) return CopyStringOut(outSize, "no data");
+
+    bf_read buf(move->data().data(), move->data().size());
+    std::string result;
+
+    while (buf.GetNumBytesLeft() > 0)
+    {
+        auto sz = buf.ReadVarInt32();
+        if (sz <= 0 || sz > 262140 || sz > buf.GetNumBytesLeft()) break;
+        CSGOUserCmdPB uc;
+        if ((buf.GetNumBitsRead() % 8) == 0) {
+            if (!uc.ParseFromArray(buf.GetBasePointer() + buf.GetNumBytesRead(), sz)) break;
+            buf.SeekRelative(sz * 8);
+        } else {
+            std::vector<uint8_t> tmp(sz);
+            if (!buf.ReadBytes(tmp.data(), sz)) break;
+            if (!uc.ParseFromArray(tmp.data(), sz)) break;
+        }
+        if (!result.empty()) result += "\n";
+        result += uc.DebugString();
+    }
+    return CopyStringOut(outSize, result);
+}
+
+// ── Convars / Commands ──────────────────────────────────────────────────
+
+static const char* ConVarTypeName(EConVarType t) {
+    switch (t) {
+        case EConVarType_Bool:    return "bool";
+        case EConVarType_Int16:   return "int16";
+        case EConVarType_UInt16:  return "uint16";
+        case EConVarType_Int32:   return "int32";
+        case EConVarType_UInt32:  return "uint32";
+        case EConVarType_Int64:   return "int64";
+        case EConVarType_UInt64:  return "uint64";
+        case EConVarType_Float32: return "float";
+        case EConVarType_Float64: return "double";
+        case EConVarType_String:  return "string";
+        case EConVarType_Color:   return "color";
+        case EConVarType_Vector2: return "vec2";
+        case EConVarType_Vector3: return "vec3";
+        case EConVarType_Vector4: return "vec4";
+        case EConVarType_Qangle:  return "qangle";
+        default: return "?";
+    }
+}
+
+extern "C" __declspec(dllexport) char* CS2ServerGUISW2_EnumerateConVars(int* outSize)
+{
+    if (!g_pICvar) return CopyStringOut(outSize, "[]");
+    std::string s = "[";
+    bool first = true;
+    FOR_EACH_CONVAR(ref)
+    {
+        auto* data = g_pICvar->GetConVarData(ref);
+        if (!data || !data->m_pszName) continue;
+        if (!first) s += ","; first = false;
+        s += "{\"name\":\"" + std::string(data->m_pszName) + "\"";
+        s += ",\"type\":\"" + std::string(ConVarTypeName(data->m_eVarType)) + "\"";
+        s += ",\"desc\":\"" + std::string(data->m_pszHelpString ? data->m_pszHelpString : "") + "\"";
+        s += ",\"flags\":" + std::to_string(data->m_nFlags);
+        s += ",\"value\":\"?\"}";
+    }
+    s += "]";
+    return CopyStringOut(outSize, s);
+}
+
+extern "C" __declspec(dllexport) char* CS2ServerGUISW2_EnumerateCommands(int* outSize)
+{
+    if (!g_pICvar) return CopyStringOut(outSize, "[]");
+    auto* icvar = g_pICvar;
+    std::string s = "[";
+    bool first = true;
+    FOR_EACH_CONCOMMAND(ref)
+    {
+        auto* data = icvar->GetConCommandData(ref);
+        if (!data || !data->m_pszName) continue;
+        if (!first) s += ","; first = false;
+        s += "{\"name\":\"" + std::string(data->m_pszName) + "\"";
+        s += ",\"desc\":\"" + std::string(data->m_pszHelpString ? data->m_pszHelpString : "") + "\"";
+        s += ",\"flags\":" + std::to_string(data->m_nFlags) + "}";
+    }
+    s += "]";
+    return CopyStringOut(outSize, s);
+}
+
+extern "C" __declspec(dllexport) int CS2ServerGUISW2_UnlockAllConVars()
+{
+    if (!g_pICvar) return 0;
+    int count = 0;
+    uint64 mask = FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE;
+    FOR_EACH_CONVAR(ref) {
+        auto* data = g_pICvar->GetConVarData(ref);
+        if (data && (data->m_nFlags & mask)) { data->RemoveFlags(mask); count++; }
+    }
+    return count;
+}
+
+extern "C" __declspec(dllexport) int CS2ServerGUISW2_UnlockAllCommands()
+{
+    if (!g_pICvar) return 0;
+    auto* icvar = g_pICvar;
+    int count = 0;
+    uint64 mask = FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY | FCVAR_DEFENSIVE;
+    FOR_EACH_CONCOMMAND(ref) {
+        auto* data = icvar->GetConCommandData(ref);
+        if (data && (data->m_nFlags & mask)) { data->RemoveFlags(mask); count++; }
+    }
+    return count;
+}
+
+// ── Entity schema walker ────────────────────────────────────────────────
+
+static inline int  PeekI32(const void* p) { int v; memcpy(&v, p, 4); return v; }
+static inline unsigned PeekU32(const void* p) { unsigned v; memcpy(&v, p, 4); return v; }
+static inline float PeekF32(const void* p) { float v; memcpy(&v, p, 4); return v; }
+static inline long long PeekI64(const void* p) { long long v; memcpy(&v, p, 8); return v; }
+static inline void* PeekPtr(const void* p) { void* v; memcpy(&v, p, sizeof(v)); return v; }
+
+static std::string JsonEscape(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') { out += '\\'; out += (char)c; i++; }
+        else if (c < 0x20) { char e[8]; snprintf(e,sizeof(e),"\\u%04x",c); out += e; i++; }
+        else if (c >= 0x80) {
+            int len = 0; unsigned cp = 0;
+            if (c < 0xE0) { len = 2; cp = c & 0x1F; }
+            else if (c < 0xF0) { len = 3; cp = c & 0x0F; }
+            else if (c < 0xF8) { len = 4; cp = c & 0x07; }
+            if (len >= 2 && i + len <= s.size()) {
+                bool ok = true;
+                for (int j = 1; ok && j < len; j++) {
+                    unsigned char nc = (unsigned char)s[i + j];
+                    if ((nc >> 6) != 2) ok = false;
+                    else cp = (cp << 6) | (nc & 0x3F);
+                }
+                if (ok) { char e[8]; snprintf(e,sizeof(e),"\\u%04x",cp); out += e; i += len; continue; }
+            }
+            char e[8]; snprintf(e,sizeof(e),"\\u%04x",c); out += e; i++;
+        } else { out += s[i++]; }
+    }
+    return out;
+}
+
+static const char* GetTypeName(CSchemaType* pType) {
+    auto cat = pType->m_eTypeCategory;
+    if (cat == SCHEMA_TYPE_DECLARED_CLASS) {
+        auto* dc = (CSchemaType_DeclaredClass*)pType;
+        return dc->m_pClassInfo ? dc->m_pClassInfo->m_pszName : "class";
+    }
+    if (cat == SCHEMA_TYPE_POINTER) return "ptr";
+    if (cat == SCHEMA_TYPE_ATOMIC) {
+        if (pType->m_eAtomicCategory == SCHEMA_ATOMIC_COLLECTION_OF_T) return "CUtlVector";
+        if (pType->m_eAtomicCategory == SCHEMA_ATOMIC_T) return "CHandle";
+        auto* at = (CSchemaType_Atomic*)pType;
+        return at->m_pAtomicInfo ? at->m_pAtomicInfo->m_pszName : "atomic";
+    }
+    if (cat == SCHEMA_TYPE_FIXED_ARRAY) return "fixedarray";
+    if (cat == SCHEMA_TYPE_DECLARED_ENUM) return "enum";
+    if (cat == SCHEMA_TYPE_BUILTIN) {
+        static const char* k[] = { "bool","int8","uint8","int16","uint16","int32","uint32","int64","uint64","float","double" };
+        int idx = (int)((CSchemaType_Builtin*)pType)->m_eBuiltinType;
+        return (idx >= 0 && idx < 11) ? k[idx] : "builtin";
+    }
+    return "?";
+}
+
+static std::string FormatAtomicValue(void* addr, CSchemaType_Atomic* pType) {
+    if (!pType->m_pAtomicInfo) return "?";
+    const char* n = pType->m_pAtomicInfo->m_pszName; if (!n) return "?";
+    char b[256];
+    if (!strcmp(n,"Vector")) { float* v=(float*)addr; snprintf(b,sizeof(b),"%f %f %f",(double)v[0],(double)v[1],(double)v[2]); return b; }
+    if (!strcmp(n,"Vector2D")) { float* v=(float*)addr; snprintf(b,sizeof(b),"%f %f",(double)v[0],(double)v[1]); return b; }
+    if (!strcmp(n,"Vector4D")) { float* v=(float*)addr; snprintf(b,sizeof(b),"%f %f %f %f",(double)v[0],(double)v[1],(double)v[2],(double)v[3]); return b; }
+    if (!strcmp(n,"QAngle")) { float* v=(float*)addr; snprintf(b,sizeof(b),"%f %f %f",(double)v[0],(double)v[1],(double)v[2]); return b; }
+    if (!strcmp(n,"Color")) { uint8_t* c=(uint8_t*)addr; snprintf(b,sizeof(b),"%d %d %d %d",c[0],c[1],c[2],c[3]); return b; }
+    if (!strcmp(n,"CUtlString")) { const char* s = *(const char**)addr; return s ? "\""+std::string(s)+"\"" : "\"\""; }
+    if (!strcmp(n,"CUtlStringToken")) { snprintf(b,sizeof(b),"hash=%u",PeekU32(addr)); return b; }
+    if (!strcmp(n,"float32")) { snprintf(b,sizeof(b),"%f",(double)PeekF32(addr)); return b; }
+    if (!strcmp(n,"float64")) { double v; memcpy(&v,addr,8); snprintf(b,sizeof(b),"%g",v); return b; }
+    if (!strcmp(n,"int32"))  { snprintf(b,sizeof(b),"%d",PeekI32(addr)); return b; }
+    if (!strcmp(n,"uint32")) { snprintf(b,sizeof(b),"%u",PeekU32(addr)); return b; }
+    if (!strcmp(n,"int64"))  { snprintf(b,sizeof(b),"%lld",PeekI64(addr)); return b; }
+    if (!strcmp(n,"uint64")) { unsigned long long v; memcpy(&v,addr,8); snprintf(b,sizeof(b),"%llu",v); return b; }
+    if (!strcmp(n,"bool"))   { return PeekI32(addr) ? "true" : "false"; }
+    if (!strcmp(n,"CEntityIndex")) { snprintf(b,sizeof(b),"#%d",PeekI32(addr)); return b; }
+    if (!strcmp(n,"CEntityHandle") || !strcmp(n,"CHandle")) { unsigned r=PeekU32(addr); snprintf(b,sizeof(b),"#%u (e=%u s=%u)",r,r&0x3FFF,r>>14); return b; }
+    if (!strcmp(n,"CNetworkedQuantizedFloat")) { snprintf(b,sizeof(b),"%f",(double)PeekF32(addr)); return b; }
+    snprintf(b,sizeof(b),"?(%s)",n); return b;
+}
+
+static std::string FormatBuiltinValue(void* addr, CSchemaType_Builtin* bt) {
+    char b[64];
+    switch (bt->m_eBuiltinType) {
+    case SCHEMA_BUILTIN_TYPE_BOOL:    return PeekI32(addr) ? "true" : "false";
+    case SCHEMA_BUILTIN_TYPE_CHAR:    case SCHEMA_BUILTIN_TYPE_INT8:  snprintf(b,sizeof(b),"%d",*(int8_t*)addr); break;
+    case SCHEMA_BUILTIN_TYPE_UINT8:   snprintf(b,sizeof(b),"%u",*(uint8_t*)addr); break;
+    case SCHEMA_BUILTIN_TYPE_INT16:   snprintf(b,sizeof(b),"%d",*(int16_t*)addr); break;
+    case SCHEMA_BUILTIN_TYPE_UINT16:  snprintf(b,sizeof(b),"%u",*(uint16_t*)addr); break;
+    case SCHEMA_BUILTIN_TYPE_INT32:   snprintf(b,sizeof(b),"%d",PeekI32(addr)); break;
+    case SCHEMA_BUILTIN_TYPE_UINT32:  snprintf(b,sizeof(b),"%u",PeekU32(addr)); break;
+    case SCHEMA_BUILTIN_TYPE_INT64:   snprintf(b,sizeof(b),"%lld",PeekI64(addr)); break;
+    case SCHEMA_BUILTIN_TYPE_UINT64:  { unsigned long long v; memcpy(&v,addr,8); snprintf(b,sizeof(b),"%llu",v); break; }
+    case SCHEMA_BUILTIN_TYPE_FLOAT32: snprintf(b,sizeof(b),"%f",(double)PeekF32(addr)); break;
+    case SCHEMA_BUILTIN_TYPE_FLOAT64: { double v; memcpy(&v,addr,8); snprintf(b,sizeof(b),"%g",v); break; }
+    default: return "?";
+    }
+    return b;
+}
+
+static void FormatFieldValue(void* addr, CSchemaType* pType, bool& isNested, std::string& out) {
+    if (!addr) { out = "[null]"; return; }
+    auto cat = pType->m_eTypeCategory;
+    if (cat == SCHEMA_TYPE_BUILTIN) { out = FormatBuiltinValue(addr, (CSchemaType_Builtin*)pType); return; }
+    if (cat == SCHEMA_TYPE_POINTER) { void* p = PeekPtr(addr); char b[32]; snprintf(b,sizeof(b),p?"0x%p":"nullptr",p); out = b; return; }
+    if (cat == SCHEMA_TYPE_ATOMIC) {
+        auto a = pType->m_eAtomicCategory;
+        if (a == SCHEMA_ATOMIC_PLAIN || a == SCHEMA_ATOMIC_T) { out = FormatAtomicValue(addr, (CSchemaType_Atomic*)pType); return; }
+    }
+    if (cat == SCHEMA_TYPE_DECLARED_CLASS) {
+        auto* dc = (CSchemaType_DeclaredClass*)pType;
+        out = dc->m_pClassInfo ? dc->m_pClassInfo->m_pszName : "class";
+        isNested = true; return;
+    }
+    if (cat == SCHEMA_TYPE_DECLARED_ENUM) {
+        auto* de = (CSchemaType_DeclaredEnum*)pType;
+        if (de->m_pEnumInfo)
+            for (int i = 0; i < de->m_pEnumInfo->m_nEnumeratorCount; i++)
+                if (de->m_pEnumInfo->m_pEnumerators[i].m_nValue == PeekI32(addr))
+                    { out = de->m_pEnumInfo->m_pEnumerators[i].m_pszName; return; }
+        char b[32]; snprintf(b,sizeof(b),"%d",PeekI32(addr)); out = b; return;
+    }
+    if (cat == SCHEMA_TYPE_FIXED_ARRAY) {
+        auto* fa = (CSchemaType_FixedArray*)pType;
+        if (fa->m_pElementType->m_eTypeCategory == SCHEMA_TYPE_BUILTIN &&
+            ((CSchemaType_Builtin*)fa->m_pElementType)->m_eBuiltinType == SCHEMA_BUILTIN_TYPE_CHAR)
+            { out = "\"" + std::string((char*)addr) + "\""; return; }
+        isNested = true; return;
+    }
+    out = "?";
+}
+
+static void WalkSchemaFields(void* entity, CSchemaClassInfo* pSchema, std::string& json, int depth);
+
+static void AppendElement(void* elem, CSchemaType* elemType, int index, int offset, std::string& json, int depth) {
+    std::string val; bool nest = false;
+    FormatFieldValue(elem, elemType, nest, val);
+    json += "{\"name\":\"[" + std::to_string(index) + "]\",\"type\":\"elem\",\"offset\":" + std::to_string(offset) + ",\"value\":\"" + JsonEscape(val) + "\",\"children\":";
+    if (nest && depth < 4 && elemType->m_eTypeCategory == SCHEMA_TYPE_DECLARED_CLASS) {
+        auto* dc = (CSchemaType_DeclaredClass*)elemType;
+        json += "[";
+        if (dc->m_pClassInfo) WalkSchemaFields(elem, dc->m_pClassInfo, json, depth + 1);
+        if (!json.empty() && json.back() == ',') json.pop_back();
+        json += "]";
+    } else json += "[]";
+    json += "},";
+}
+
+static void WalkSchemaFields(void* entity, CSchemaClassInfo* pSchema, std::string& json, int depth) {
+    if (!entity || !pSchema || depth > 4) return;
+    for (int i = 0; i < pSchema->m_nFieldCount; i++) {
+        auto& field = pSchema->m_pFields[i];
+        auto* pType = field.m_pType; if (!pType) continue;
+        void* fieldPtr = (uint8_t*)entity + field.m_nSingleInheritanceOffset;
+
+        std::string val; bool isNested = false;
+        FormatFieldValue(fieldPtr, pType, isNested, val);
+
+        json += "{\"name\":\"" + JsonEscape(field.m_pszName ? field.m_pszName : "") + "\"";
+        json += ",\"type\":\"" + JsonEscape(GetTypeName(pType)) + "\"";
+        json += ",\"offset\":" + std::to_string(field.m_nSingleInheritanceOffset);
+        json += ",\"value\":\"" + JsonEscape(val) + "\"";
+        json += ",\"children\":";
+
+        if (isNested && depth < 4) {
+            size_t start = json.size(); json += "[";
+            auto cat = pType->m_eTypeCategory;
+            if (cat == SCHEMA_TYPE_DECLARED_CLASS) {
+                auto* dc = (CSchemaType_DeclaredClass*)pType;
+                if (dc->m_pClassInfo) {
+                    WalkSchemaFields(fieldPtr, dc->m_pClassInfo, json, depth + 1);
+                    for (int b = 0; b < dc->m_pClassInfo->m_nBaseClassCount; b++)
+                        WalkSchemaFields(fieldPtr, dc->m_pClassInfo->m_pBaseClasses[b].m_pClass, json, depth + 1);
+                }
+            } else if (cat == SCHEMA_TYPE_ATOMIC && pType->m_eAtomicCategory == SCHEMA_ATOMIC_COLLECTION_OF_T) {
+                auto* col = (CSchemaType_Atomic_CollectionOfT*)pType;
+                int count = (int)(intptr_t)col->m_pfnManipulator(SCHEMA_COLLECTION_MANIPULATOR_ACTION_GET_COUNT, fieldPtr, 0, 0);
+                for (int ei = 0; ei < count && ei < 50; ei++)
+                    AppendElement((void*)col->m_pfnManipulator(SCHEMA_COLLECTION_MANIPULATOR_ACTION_GET_ELEMENT_CONST, fieldPtr, ei, 0), col->m_pTemplateType, ei, 0, json, depth + 1);
+            } else if (cat == SCHEMA_TYPE_FIXED_ARRAY) {
+                auto* fa = (CSchemaType_FixedArray*)pType;
+                for (int ei = 0; ei < fa->m_nElementCount && ei < 50; ei++)
+                    AppendElement((uint8_t*)fieldPtr + fa->m_nElementSize * ei, fa->m_pElementType, ei, (int)(fa->m_nElementSize * ei), json, depth + 1);
+            }
+            if (json.size() == start + 1) json += "]";
+            else { if (json.back() == ',') json.pop_back(); json += "]"; }
+        } else json += "[]";
+        json += "},";
+    }
+    for (int i = 0; i < pSchema->m_nBaseClassCount; i++)
+        WalkSchemaFields(entity, pSchema->m_pBaseClasses[i].m_pClass, json, depth);
+}
+
+extern "C" __declspec(dllexport) char* CS2ServerGUISW2_GetEntityFields(int* outSize, void* entityPtr, const char* className) {
+    // g_pSchemaSystem is managed by SwiftlyS2 — not accessible from our DLL.
+    // Return empty so C# layer falls back to ToSchemaClass reflection.
+    return CopyStringOut(outSize, "[]");
+}
+
+// ── Callback registration ───────────────────────────────────────────────
+
+extern "C" __declspec(dllexport) uint64_t CS2ServerGUISW2_RegisterClientCallback(void* fn) {
+    std::lock_guard lock(g_CbLock); uint64_t id = g_NextCbId++; g_ClientCallbacks.push_back({id, fn}); return id;
+}
+extern "C" __declspec(dllexport) uint64_t CS2ServerGUISW2_RegisterServerCallback(void* fn) {
+    std::lock_guard lock(g_CbLock); uint64_t id = g_NextCbId++; g_ServerCallbacks.push_back({id, fn}); return id;
+}
+extern "C" __declspec(dllexport) uint64_t CS2ServerGUISW2_RegisterServerInternalCallback(void* fn) {
+    std::lock_guard lock(g_CbLock); uint64_t id = g_NextCbId++; g_ServerInternalCallbacks.push_back({id, fn}); return id;
+}
+extern "C" __declspec(dllexport) void CS2ServerGUISW2_UnregisterCallback(uint64_t id) {
+    std::lock_guard lock(g_CbLock);
+    auto pred = [id](auto& c) { return c.id == id; };
+    std::erase_if(g_ClientCallbacks, pred);
+    std::erase_if(g_ServerCallbacks, pred);
+    std::erase_if(g_ServerInternalCallbacks, pred);
+}
+
+// ── DLL entry ───────────────────────────────────────────────────────────
+BOOL WINAPI DllMain(HINSTANCE hDll, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(hDll);
+    return TRUE;
+}

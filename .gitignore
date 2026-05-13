@@ -4,6 +4,11 @@ obj/
 bin/
 native/build/
 native/.xmake/
+.xmake/
+
+# Generated protobuf files
+native/protobufs/*.pb.cc
+native/protobufs/*.pb.h
 
 # IDE
 .vs/
@@ -18,7 +23,6 @@ Thumbs.db
 publish/
 
 # Misc
-Copied
 *.zip
 *.dll
 *.so

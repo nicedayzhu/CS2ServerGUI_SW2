@@ -1,0 +1,175 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using SwiftlyS2.Shared.Misc;
+
+namespace CS2ServerGUI.Services;
+
+public sealed class NativeCore : IDisposable
+{
+    private static string? _dllPath;
+
+    /// <summary>Call once before any NativeCore instantiation to set the native DLL path.</summary>
+    public static void SetDllDirectory(string pluginDir)
+    {
+        if (_dllPath != null) return;
+        _dllPath = Path.Combine(pluginDir, "CS2ServerGUISW2.dll");
+        if (!File.Exists(_dllPath))
+            throw new FileNotFoundException($"Native DLL not found: {_dllPath}");
+
+        NativeLibrary.SetDllImportResolver(typeof(NativeCore).Assembly, (name, asm, path) =>
+        {
+            if (name == "CS2ServerGUISW2") return NativeLibrary.Load(_dllPath);
+            return IntPtr.Zero;
+        });
+    }
+    // ── Native callbacks (must match C++ side) ──────────────────────────
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ClientCallbackDelegate(int playerId, int msgId, nint pMessage);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ServerCallbackDelegate(nint pPlayerMask, int msgId, nint pMessage);
+
+    // ── Exported native functions ───────────────────────────────────────
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern bool CS2ServerGUISW2_Startup();
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void CS2ServerGUISW2_Shutdown();
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int CS2ServerGUISW2_GetCNetMessageSize();
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr CS2ServerGUISW2_GetMessageNameById(out int outSize, int msgId);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr CS2ServerGUISW2_DebugString(out int outSize, nint pCNetMsg);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr CS2ServerGUISW2_FormatMoveDetail(out int outSize, nint pCNetMsg);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr CS2ServerGUISW2_EnumerateConVars(out int outSize);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr CS2ServerGUISW2_EnumerateCommands(out int outSize);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int CS2ServerGUISW2_UnlockAllConVars();
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int CS2ServerGUISW2_UnlockAllCommands();
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr CS2ServerGUISW2_GetEntityFields(out int outSize, nint entityPtr, string className);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong CS2ServerGUISW2_RegisterClientCallback(nint fn);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong CS2ServerGUISW2_RegisterServerCallback(nint fn);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong CS2ServerGUISW2_RegisterServerInternalCallback(nint fn);
+
+    [DllImport("CS2ServerGUISW2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void CS2ServerGUISW2_UnregisterCallback(ulong id);
+
+    // ── String helper ──────────────────────────────────────────────────
+    private static string ReadNativeString(Func<IntPtr> fetch)
+    {
+        var ptr = fetch();
+        if (ptr == IntPtr.Zero) return "";
+        var str = Marshal.PtrToStringAnsi(ptr) ?? "";
+        Marshal.FreeCoTaskMem(ptr);
+        return str;
+    }
+
+    // ── Active hooks ────────────────────────────────────────────────────
+    private readonly List<HookEntry> _hooks = new();
+    private static bool _started = false;
+
+    public int CNetMessageSize => CS2ServerGUISW2_GetCNetMessageSize();
+
+    public NativeCore()
+    {
+        if (!_started)
+        {
+            CS2ServerGUISW2_Startup();
+            _started = true;
+        }
+    }
+
+    // ── Public API ──────────────────────────────────────────────────────
+
+    public string GetMessageNameById(int msgId)
+        => ReadNativeString(() => CS2ServerGUISW2_GetMessageNameById(out _, msgId));
+
+    public string DebugString(nint cNetMsgPtr)
+        => ReadNativeString(() => CS2ServerGUISW2_DebugString(out _, cNetMsgPtr));
+
+    public string FormatMoveDetail(nint cNetMsgPtr)
+        => ReadNativeString(() => CS2ServerGUISW2_FormatMoveDetail(out _, cNetMsgPtr));
+
+    public string EnumerateConVars()
+        => ReadNativeString(() => CS2ServerGUISW2_EnumerateConVars(out _));
+
+    public string EnumerateCommands()
+        => ReadNativeString(() => CS2ServerGUISW2_EnumerateCommands(out _));
+
+    public int UnlockAllConVars() => CS2ServerGUISW2_UnlockAllConVars();
+    public int UnlockAllCommands() => CS2ServerGUISW2_UnlockAllCommands();
+
+    public string GetEntityFields(nint entityPtr, string className)
+        => ReadNativeString(() => CS2ServerGUISW2_GetEntityFields(out _, entityPtr, className));
+
+    // ── Hook registration ──────────────────────────────────────────────
+
+    public Guid HookClientRaw(Func<int, int, nint, HookResult> handler)
+    {
+        var entry = new HookEntry();
+        entry.ClientDelegate = (pid, msgId, pMsg) => (int)handler(pid, msgId, pMsg);
+        entry.ClientPtr = Marshal.GetFunctionPointerForDelegate(entry.ClientDelegate);
+        entry.NativeId = CS2ServerGUISW2_RegisterClientCallback(entry.ClientPtr);
+        entry.IsClient = true;
+        _hooks.Add(entry);
+        return entry.Guid;
+    }
+
+    public Guid HookServerRaw(Func<nint, int, nint, HookResult> handler)
+    {
+        var entry = new HookEntry();
+        entry.ServerDelegate = (mask, msgId, pMsg) => (int)handler(mask, msgId, pMsg);
+        entry.ServerPtr = Marshal.GetFunctionPointerForDelegate(entry.ServerDelegate);
+        entry.NativeId = CS2ServerGUISW2_RegisterServerCallback(entry.ServerPtr);
+        entry.IsClient = false;
+        _hooks.Add(entry);
+        return entry.Guid;
+    }
+
+    public void Unhook(Guid guid)
+    {
+        var e = _hooks.Find(h => h.Guid == guid);
+        if (e == null) return;
+        CS2ServerGUISW2_UnregisterCallback(e.NativeId);
+        _hooks.Remove(e);
+    }
+
+    public void Dispose()
+    {
+        foreach (var h in _hooks.ToList())
+            CS2ServerGUISW2_UnregisterCallback(h.NativeId);
+        _hooks.Clear();
+    }
+
+    private sealed class HookEntry
+    {
+        public Guid Guid = Guid.NewGuid();
+        public ClientCallbackDelegate? ClientDelegate;
+        public ServerCallbackDelegate? ServerDelegate;
+        public nint ClientPtr;
+        public nint ServerPtr;
+        public ulong NativeId;
+        public bool IsClient;
+    }
+}

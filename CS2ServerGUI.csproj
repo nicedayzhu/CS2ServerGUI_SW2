@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <Compile Remove="vendor\**\*.cs" />
+    <Compile Remove="native\vendor\**\*.cs" />
     <Content Include="wwwroot\**\*;resources\templates\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

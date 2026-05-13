@@ -25,6 +25,7 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     private NetMessageLoggerService? _netMessageLogger;
     private ConVarDumperService? _conVarDumper;
     private UnlockService? _unlockService;
+    private NativeCore? _native;
     private readonly List<Guid> _netHooks = new();
     public static string? CurrentMapName;
 
@@ -44,9 +45,11 @@ public partial class CS2ServerGUIPlugin : BasePlugin
         if (!Config.WelcomeSeen) { Config.WelcomeSeen = true; SaveConfig(); }
 
         _netMessageLogger = new NetMessageLoggerService(Core);
-        _entityBrowser = new EntityBrowserService(Core);
-        _conVarDumper = new ConVarDumperService(Core);
-        _unlockService = new UnlockService(Core);
+        NativeCore.SetDllDirectory(Core.PluginPath);
+        _native = new NativeCore();
+        _entityBrowser = new EntityBrowserService(Core, _native);
+        _conVarDumper = new ConVarDumperService(Core, _native);
+        _unlockService = new UnlockService(_native);
 
         // Raw net message hooks — catch ALL messages (like original C++ FilterMessage / SendNetMessage)
         RegisterNetHooks();
@@ -69,34 +72,35 @@ public partial class CS2ServerGUIPlugin : BasePlugin
     {
         try
         {
+            _native = new NativeCore();
+
             // Incoming: Client → Server (like original Hook_FilterMessage)
-            _netHooks.Add(Core.NetMessage.HookClientMessageRaw((playerId, msgId, pMessage) =>
+            _native.HookClientRaw((playerId, msgId, pMessage) =>
             {
-                var name = Core.NetMessage.GetMessageNameById(msgId);
-                // clc_Move carries CSGOUserCmdPB in raw bytes — use special parser
+                var name = _native.GetMessageNameById(msgId);
                 if (msgId == CLC_MOVE_MSG_ID)
                 {
-                    var data = Core.Memory.FormatMoveDetail(pMessage);
+                    var data = _native.FormatMoveDetail(pMessage);
                     LogIn(name, data, playerId);
                 }
                 else
                 {
-                    var data = Core.Memory.DebugProtobuf(pMessage);
+                    var data = _native.DebugString(pMessage);
                     LogIn(name, data, playerId);
                 }
                 return HookResult.Continue;
-            }));
+            });
 
             // Outgoing: Server → Client (like original Hook_SendNetMessage)
-            _netHooks.Add(Core.NetMessage.HookServerMessageRaw((pPlayerMask, msgId, pMessage) =>
+            _native.HookServerRaw((pPlayerMask, msgId, pMessage) =>
             {
-                var name = Core.NetMessage.GetMessageNameById(msgId);
-                var data = Core.Memory.DebugProtobuf(pMessage);
+                var name = _native.GetMessageNameById(msgId);
+                var data = _native.DebugString(pMessage);
                 LogOut(name, data);
                 return HookResult.Continue;
-            }));
+            });
 
-            Logger.LogInformation("Raw net hooks registered: {Count}", _netHooks.Count);
+            Logger.LogInformation("Raw net hooks registered (native DLL)");
         }
         catch (Exception ex) { Logger.LogWarning(ex, "Failed to register net hooks"); }
     }
@@ -111,7 +115,7 @@ public partial class CS2ServerGUIPlugin : BasePlugin
 
     public override void Unload()
     {
-        foreach (var id in _netHooks) Core.NetMessage.Unhook(id);
+        _native?.Dispose();
         _webServer?.Stop();
         _netMessageLogger?.Dispose();
         Logger.LogInformation("CS2ServerGUI unloaded.");
