@@ -6,6 +6,7 @@ local SDK_PATH = "native/vendor/s2sdk"
 target("CS2ServerGUISW2")
     set_kind("shared")
     set_symbols("debug")
+    add_cxflags("/Zi", "/Od")
 
     add_files("native/src/core.cpp")
     add_headerfiles("native/src/*.h")

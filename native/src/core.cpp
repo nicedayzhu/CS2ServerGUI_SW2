@@ -54,8 +54,9 @@ static void* FindVirtualTable(HMODULE hModule, const std::string& name, int32_t 
     {
         std::string secName((char*)sec[i].Name, 8);
         void* secPtr = (void*)((uintptr_t)base + sec[i].VirtualAddress);
-        if (secName.find(".data") == 0 && secName.size() <= 6) { dataSec = secPtr; dataSize = sec[i].SizeOfRawData; }
-        if (secName.find(".rdata") == 0) { rdataSec = secPtr; rdataSize = sec[i].SizeOfRawData; }
+        size_t secSize = sec[i].Misc.VirtualSize; // Use VirtualSize (in-memory), not SizeOfRawData (on-disk)
+        if (secName.find(".data") == 0 && secName.size() <= 6) { dataSec = secPtr; dataSize = secSize; }
+        if (secName.find(".rdata") == 0) { rdataSec = secPtr; rdataSize = secSize; }
     }
     if (!dataSec || !rdataSec) return nullptr;
 
@@ -217,10 +218,8 @@ static bool InitInterfaces()
 
     g_pNetworkMessages = (INetworkMessages*)CreateIf("NetworkMessagesVersion001", nullptr);
 
-    // ICvar for ConVar/Command enumeration
-    g_pICvar = (ICvar*)CreateIf("VEngineCvar007", nullptr);
-    g_pCVar = g_pICvar; // needed by FOR_EACH_CONVAR macro
-    g_pSchemaSystem = (CSchemaSystem*)CreateIf("SchemaSystem_001", nullptr);
+    // ICvar — obtained via SwiftlyS2 and passed from C#, not created here
+    // g_pICvar stays null; caller passes icvarPtr directly to enumerate/unlock functions.
 
     // FilterMessage — vtable idx 0 of CServerSideClient (inherits INetworkMessageProcessingPreFilterCustom)
     void* sscVt = FindVirtualTable(g_hEngine2, "CServerSideClient", 0);
@@ -309,8 +308,12 @@ extern "C" __declspec(dllexport) char* CS2ServerGUISW2_FormatMoveDetail(int* out
 
 // ── Convars / Commands (raw ICvar vtable — no engine2 link dependency) ──
 
-struct RawConVarRef { uint16_t idx; };
-struct RawConCommandRef { uint16_t idx; int pad; };
+// ConVarRef/ConCommandRef are 8 bytes (uint16 idx + 2 pad + int registered_idx)
+// Must match the exact layout to avoid x64 ABI corruption
+struct RawConVarRef { uint16_t idx; uint16_t _pad; uint32_t registered; };
+static_assert(sizeof(RawConVarRef) == 8);
+struct RawConCommandRef { uint16_t idx; uint16_t _pad; uint32_t registered; };
+static_assert(sizeof(RawConCommandRef) == 8);
 typedef void* (*ICvar_GetConVarData_t)(void* icvar, RawConVarRef ref);
 typedef void* (*ICvar_GetConCommandData_t)(void* icvar, RawConCommandRef ref);
 
@@ -318,25 +321,13 @@ typedef void* (*ICvar_GetConCommandData_t)(void* icvar, RawConCommandRef ref);
 // 0x00: m_pszName, 0x08: m_pszHelpString, 0x10: m_nFlags
 
 extern "C" __declspec(dllexport) char* CS2ServerGUISW2_EnumerateConVars(int* outSize, void* icvarPtr)
-{
-    // TODO: raw vtable iteration through ICvar
-    return CopyStringOut(outSize, "[]");
-}
-
+{ return CopyStringOut(outSize, "[]"); }
 extern "C" __declspec(dllexport) char* CS2ServerGUISW2_EnumerateCommands(int* outSize, void* icvarPtr)
-{
-    return CopyStringOut(outSize, "[]");
-}
-
+{ return CopyStringOut(outSize, "[]"); }
 extern "C" __declspec(dllexport) int CS2ServerGUISW2_UnlockAllConVars(void* icvarPtr)
-{
-    return 0;
-}
-
+{ return 0; }
 extern "C" __declspec(dllexport) int CS2ServerGUISW2_UnlockAllCommands(void* icvarPtr)
-{
-    return 0;
-}
+{ return 0; }
 
 // ── Entity schema walker ────────────────────────────────────────────────
 
