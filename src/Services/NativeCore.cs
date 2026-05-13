@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.InteropServices;
 using SwiftlyS2.Shared.Misc;
 
@@ -115,13 +114,32 @@ public sealed class NativeCore : IDisposable
         => ReadNativeString(() => CS2ServerGUISW2_FormatMoveDetail(out _, cNetMsgPtr));
 
     public string EnumerateConVars()
-        => ReadNativeString(() => CS2ServerGUISW2_EnumerateConVars(out _, _icvarPtr));
+    {
+        if (_icvarPtr == IntPtr.Zero) return "[]";
+        try { return ReadNativeString(() => CS2ServerGUISW2_EnumerateConVars(out _, _icvarPtr)); }
+        catch { return "[]"; }
+    }
 
     public string EnumerateCommands()
-        => ReadNativeString(() => CS2ServerGUISW2_EnumerateCommands(out _, _icvarPtr));
+    {
+        if (_icvarPtr == IntPtr.Zero) return "[]";
+        try { return ReadNativeString(() => CS2ServerGUISW2_EnumerateCommands(out _, _icvarPtr)); }
+        catch { return "[]"; }
+    }
 
-    public int UnlockAllConVars() => CS2ServerGUISW2_UnlockAllConVars(_icvarPtr);
-    public int UnlockAllCommands() => CS2ServerGUISW2_UnlockAllCommands(_icvarPtr);
+    public int UnlockAllConVars()
+    {
+        if (_icvarPtr == IntPtr.Zero) return 0;
+        try { return CS2ServerGUISW2_UnlockAllConVars(_icvarPtr); }
+        catch { return 0; }
+    }
+
+    public int UnlockAllCommands()
+    {
+        if (_icvarPtr == IntPtr.Zero) return 0;
+        try { return CS2ServerGUISW2_UnlockAllCommands(_icvarPtr); }
+        catch { return 0; }
+    }
 
     public string GetEntityFields(nint entityPtr, string className)
         => ReadNativeString(() => CS2ServerGUISW2_GetEntityFields(out _, entityPtr, className));

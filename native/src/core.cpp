@@ -106,6 +106,27 @@ static char* CopyStringOut(int* outSize, const std::string& str)
     return buf;
 }
 
+static char* CopyCStringOut(int* outSize, const char* str)
+{
+    if (!str)
+    {
+        *outSize = 0;
+        return nullptr;
+    }
+
+    const size_t len = strlen(str);
+    *outSize = (int)len;
+    auto* buf = (char*)CoTaskMemAlloc(len + 1);
+    if (buf)
+    {
+        memcpy(buf, str, len);
+        buf[len] = 0;
+    }
+    return buf;
+}
+
+static std::string JsonEscape(const std::string& s);
+
 // ── Engine interfaces ──────────────────────────────────────────────────
 static HMODULE g_hEngine2 = nullptr;
 static INetworkMessages* g_pNetworkMessages = nullptr;
@@ -306,28 +327,165 @@ extern "C" __declspec(dllexport) char* CS2ServerGUISW2_FormatMoveDetail(int* out
     return CopyStringOut(outSize, result);
 }
 
-// ── Convars / Commands (raw ICvar vtable — no engine2 link dependency) ──
+// ── Convars / Commands ────────────────────────────────────────────────────
 
-// ConVarRef/ConCommandRef are 8 bytes (uint16 idx + 2 pad + int registered_idx)
-// Must match the exact layout to avoid x64 ABI corruption
-struct RawConVarRef { uint16_t idx; uint16_t _pad; uint32_t registered; };
-static_assert(sizeof(RawConVarRef) == 8);
-struct RawConCommandRef { uint16_t idx; uint16_t _pad; uint32_t registered; };
-static_assert(sizeof(RawConCommandRef) == 8);
-typedef void* (*ICvar_GetConVarData_t)(void* icvar, RawConVarRef ref);
-typedef void* (*ICvar_GetConCommandData_t)(void* icvar, RawConCommandRef ref);
+static constexpr uint64_t kUnlockFlagsMask = (1ull << 4) | (1ull << 1) | (1ull << 32);
 
-// ConVarData / ConCommandData layout (offsets verified from s2sdk convar.h)
-// 0x00: m_pszName, 0x08: m_pszHelpString, 0x10: m_nFlags
+static void AppendConVarJson(std::string& json, const ConVarData* data)
+{
+    CBufferStringN<512> defaultValue;
+    if (data->HasDefaultValue())
+        data->DefaultValueToString(defaultValue);
+
+    json += "{\"name\":\"" + JsonEscape(data->GetName() ? data->GetName() : "") + "\"";
+    json += ",\"type\":\"" + JsonEscape(data->GetDataTypeName() ? data->GetDataTypeName() : "") + "\"";
+    json += ",\"default\":\"" + JsonEscape(defaultValue.Get()) + "\"";
+    json += ",\"flags\":" + std::to_string(data->GetFlags());
+    json += ",\"desc\":\"" + JsonEscape(data->GetHelpText() ? data->GetHelpText() : "") + "\"}";
+}
+
+static void AppendCommandJson(std::string& json, const ConCommandData* data)
+{
+    json += "{\"name\":\"" + JsonEscape(data->GetName() ? data->GetName() : "") + "\"";
+    json += ",\"flags\":" + std::to_string(data->GetFlags());
+    json += ",\"desc\":\"" + JsonEscape(data->GetHelpText() ? data->GetHelpText() : "") + "\"}";
+}
+
+static char* EnumerateConVarsImpl(int* outSize, ICvar* icvar)
+{
+    if (!icvar)
+        return CopyStringOut(outSize, "[]");
+
+    std::string json = "[";
+    bool first = true;
+
+    for (ConVarRef ref((uint16)0); ref.IsValidRef(); ref = ConVarRef((uint16)(ref.GetAccessIndex() + 1)))
+    {
+        auto* data = icvar->GetConVarData(ref);
+        if (!data)
+            break;
+        if (!data->GetName() || !data->GetName()[0])
+            continue;
+
+        if (!first)
+            json += ",";
+        first = false;
+        AppendConVarJson(json, data);
+    }
+
+    json += "]";
+    return CopyStringOut(outSize, json);
+}
+
+static char* EnumerateCommandsImpl(int* outSize, ICvar* icvar)
+{
+    if (!icvar)
+        return CopyStringOut(outSize, "[]");
+
+    std::string json = "[";
+    bool first = true;
+    auto* sentinel = icvar->GetConCommandData(ConCommandRef());
+
+    for (ConCommandRef ref((uint16)0); ref.IsValidRef(); ref = ConCommandRef((uint16)(ref.GetAccessIndex() + 1)))
+    {
+        auto* data = icvar->GetConCommandData(ref);
+        if (!data || data == sentinel)
+            break;
+        if (!data->GetName() || !data->GetName()[0])
+            continue;
+
+        if (!first)
+            json += ",";
+        first = false;
+        AppendCommandJson(json, data);
+    }
+
+    json += "]";
+    return CopyStringOut(outSize, json);
+}
+
+static int UnlockConVarsImpl(ICvar* icvar)
+{
+    if (!icvar)
+        return 0;
+
+    int unlocked = 0;
+    for (ConVarRef ref((uint16)0); ref.IsValidRef(); ref = ConVarRef((uint16)(ref.GetAccessIndex() + 1)))
+    {
+        auto* data = icvar->GetConVarData(ref);
+        if (!data)
+            break;
+
+        auto before = data->GetFlags();
+        data->RemoveFlags(kUnlockFlagsMask);
+        if (data->GetFlags() != before)
+            unlocked++;
+    }
+
+    return unlocked;
+}
+
+static int UnlockCommandsImpl(ICvar* icvar)
+{
+    if (!icvar)
+        return 0;
+
+    int unlocked = 0;
+    auto* sentinel = icvar->GetConCommandData(ConCommandRef());
+    for (ConCommandRef ref((uint16)0); ref.IsValidRef(); ref = ConCommandRef((uint16)(ref.GetAccessIndex() + 1)))
+    {
+        auto* data = icvar->GetConCommandData(ref);
+        if (!data || data == sentinel)
+            break;
+
+        auto before = data->GetFlags();
+        data->RemoveFlags(kUnlockFlagsMask);
+        if (data->GetFlags() != before)
+            unlocked++;
+    }
+
+    return unlocked;
+}
 
 extern "C" __declspec(dllexport) char* CS2ServerGUISW2_EnumerateConVars(int* outSize, void* icvarPtr)
-{ return CopyStringOut(outSize, "[]"); }
+{
+    __try {
+        return EnumerateConVarsImpl(outSize, reinterpret_cast<ICvar*>(icvarPtr));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        return CopyCStringOut(outSize, "[]");
+    }
+}
+
 extern "C" __declspec(dllexport) char* CS2ServerGUISW2_EnumerateCommands(int* outSize, void* icvarPtr)
-{ return CopyStringOut(outSize, "[]"); }
+{
+    __try {
+        return EnumerateCommandsImpl(outSize, reinterpret_cast<ICvar*>(icvarPtr));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        return CopyCStringOut(outSize, "[]");
+    }
+}
+
 extern "C" __declspec(dllexport) int CS2ServerGUISW2_UnlockAllConVars(void* icvarPtr)
-{ return 0; }
+{
+    __try {
+        return UnlockConVarsImpl(reinterpret_cast<ICvar*>(icvarPtr));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
 extern "C" __declspec(dllexport) int CS2ServerGUISW2_UnlockAllCommands(void* icvarPtr)
-{ return 0; }
+{
+    __try {
+        return UnlockCommandsImpl(reinterpret_cast<ICvar*>(icvarPtr));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
 
 // ── Entity schema walker ────────────────────────────────────────────────
 

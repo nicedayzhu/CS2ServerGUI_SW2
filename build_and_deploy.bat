@@ -50,7 +50,7 @@ if "%NO_BUILD%"=="1" (
     goto :deploy
 )
 
-echo [1/3] Restoring packages...
+echo [1/4] Restoring packages...
 dotnet restore "%PROJECT_DIR%CS2ServerGUI.csproj"
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] dotnet restore failed.
@@ -58,7 +58,15 @@ if %ERRORLEVEL% neq 0 (
 )
 
 echo.
-echo [2/3] Publishing Release build...
+echo [2/4] Building native DLL...
+call "%PROJECT_DIR%native\build_native.bat"
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Native build failed.
+    exit /b 1
+)
+
+echo.
+echo [3/4] Publishing Release build...
 dotnet publish "%PROJECT_DIR%CS2ServerGUI.csproj" -c Release --no-restore
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] dotnet publish failed.
@@ -86,7 +94,7 @@ if "%DO_CLEAN%"=="1" (
 )
 
 echo.
-echo [3/3] Deploying to server...
+echo [4/4] Deploying to server...
 if not exist "%DEPLOY_PATH%" mkdir "%DEPLOY_PATH%"
 
 xcopy "%PUBLISH_DIR%\*" "%DEPLOY_PATH%\" /E /Y /Q

@@ -31,6 +31,14 @@
     </Content>
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="build\windows\x64\release\CS2ServerGUISW2.dll" Condition="Exists('build\windows\x64\release\CS2ServerGUISW2.dll')">
+      <Link>CS2ServerGUISW2.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
   <Target Name="CreateZip" AfterTargets="Publish">
     <ItemGroup>
       <PublishFiles Include="$(PublishDir)**\*.*" />
