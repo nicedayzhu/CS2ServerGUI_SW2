@@ -24,7 +24,7 @@ public class ConVarDumperService
                 {
                     Name = cv.Name,
                     Type = cv.Type,
-                    DefaultValue = cv.Default,
+                    DefaultValue = cv.DefaultValue,
                     Flags = FormatFromRaw(cv.Flags),
                     Description = cv.Description
                 })
