@@ -1,6 +1,7 @@
 using System.Reflection;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
+using SwiftlyS2.Shared.Schemas;
 using CS2ServerGUI.Models;
 
 namespace CS2ServerGUI.Services;
@@ -104,16 +105,16 @@ public class EntityBrowserService
             if (long.TryParse(ptrStr.Replace("0x", "").Replace("0X", ""),
                 System.Globalization.NumberStyles.HexNumber, null, out var targetAddr) && targetAddr != 0)
             {
-                // Try native schema walker via SwiftlyS2
+                // Native schema walker via SwiftlyS2
                 try
                 {
                     var className = _core.Memory.GetObjectPtrVtableName((nint)targetAddr);
-                    var nativeJson = _core.Memory.GetEntityFields((IntPtr)targetAddr, className ?? "");
-                    _logger.LogDebug("Schema ptr=0x{Ptr:X} jsonLen={Len}", targetAddr, nativeJson?.Length ?? -1);
-                    if (!string.IsNullOrEmpty(nativeJson) && nativeJson.Length > 4 && nativeJson != "[]")
+                    var nativeFields = _core.Memory.GetEntityFields((IntPtr)targetAddr, className ?? "");
+                    _logger.LogDebug("Schema ptr=0x{Ptr:X} fieldCount={Count}", targetAddr, nativeFields?.Count ?? -1);
+                    if (nativeFields is { Count: > 0 })
                     {
-                        using var doc = System.Text.Json.JsonDocument.Parse(nativeJson);
-                        ParseSchemaArray(doc.RootElement, result);
+                        foreach (var f in nativeFields)
+                            ConvertField(f, result);
                         if (result.Count > 0) return result;
                     }
                 }
@@ -122,29 +123,26 @@ public class EntityBrowserService
         }
         catch { }
 
-        // Fallback: C# reflection-based field reading
         return GetEntityFieldsByPtrLegacy(ptrStr);
     }
 
-    private static void ParseSchemaArray(System.Text.Json.JsonElement el, List<SchemaFieldInfo> result)
+    private static void ConvertField(EntityFieldInfo src, List<SchemaFieldInfo> result)
     {
-        foreach (var field in el.EnumerateArray())
+        var info = new SchemaFieldInfo
         {
-            var info = new SchemaFieldInfo
-            {
-                Name = field.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
-                Type = field.TryGetProperty("type", out var t) ? t.GetString() ?? "" : "",
-                Offset = field.TryGetProperty("offset", out var o) ? o.GetInt32() : 0,
-                Value = field.TryGetProperty("value", out var v) ? v.GetString() ?? "" : "",
-            };
-            if (field.TryGetProperty("children", out var children) && children.GetArrayLength() > 0)
-            {
-                var kids = new List<SchemaFieldInfo>();
-                ParseSchemaArray(children, kids);
-                info.Children = kids;
-            }
-            result.Add(info);
+            Name = src.Name,
+            Type = src.Type,
+            Offset = src.Offset,
+            Value = src.Value,
+        };
+        if (src.Children is { Count: > 0 })
+        {
+            var kids = new List<SchemaFieldInfo>();
+            foreach (var child in src.Children)
+                ConvertField(child, kids);
+            info.Children = kids;
         }
+        result.Add(info);
     }
 
     private List<SchemaFieldInfo> GetEntityFieldsByPtrLegacy(string ptrStr)

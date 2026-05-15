@@ -1,7 +1,5 @@
-using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
-using SwiftlyS2.Shared.Convars;
 using CS2ServerGUI.Models;
 
 namespace CS2ServerGUI.Services;
@@ -21,9 +19,17 @@ public class ConVarDumperService
     {
         try
         {
-            var json = _core.ConVar.EnumerateAllConVars();
-            if (!string.IsNullOrEmpty(json) && json != "[]" && json.Length > 4)
-                return ParseConVarJson(json);
+            return _core.ConVar.EnumerateAllConVars()
+                .Select(cv => new ConVarInfo
+                {
+                    Name = cv.Name,
+                    Type = cv.Type,
+                    DefaultValue = cv.Default,
+                    Flags = FormatFromRaw(cv.Flags),
+                    Description = cv.Description
+                })
+                .OrderBy(cv => cv.Name, StringComparer.Ordinal)
+                .ToList();
         }
         catch (Exception ex) { _log.LogWarning(ex, "SwiftlyS2 ConVar enumeration failed"); }
         return new();
@@ -33,54 +39,18 @@ public class ConVarDumperService
     {
         try
         {
-            var json = _core.ConVar.EnumerateAllCommands();
-            if (!string.IsNullOrEmpty(json) && json != "[]" && json.Length > 4)
-                return ParseCommandJson(json);
+            return _core.ConVar.EnumerateAllCommands()
+                .Select(cc => new ConCommandInfo
+                {
+                    Name = cc.Name,
+                    Flags = FormatFromRaw(cc.Flags),
+                    Description = cc.Description
+                })
+                .OrderBy(cc => cc.Name, StringComparer.Ordinal)
+                .ToList();
         }
         catch (Exception ex) { _log.LogWarning(ex, "SwiftlyS2 Command enumeration failed"); }
         return new();
-    }
-
-    private static List<ConVarInfo> ParseConVarJson(string json)
-    {
-        var result = new List<ConVarInfo>();
-        using var doc = JsonDocument.Parse(json);
-        foreach (var item in doc.RootElement.EnumerateArray())
-        {
-            var name = item.GetProperty("name").GetString() ?? "";
-            var type = item.TryGetProperty("type", out var tp) ? tp.GetString() ?? "" : "";
-            var defaultValue = item.TryGetProperty("default", out var dv) ? dv.GetString() ?? "" : "";
-            var description = "";
-            if (item.TryGetProperty("desc", out var desc)) description = desc.GetString() ?? "";
-
-            string flagsStr = "";
-            if (item.TryGetProperty("flags", out var fp))
-                flagsStr = fp.ValueKind == JsonValueKind.Number ? FormatFromRaw(fp.GetUInt64()) : (fp.GetString() ?? "");
-
-            result.Add(new ConVarInfo { Name = name, Type = type, DefaultValue = defaultValue, Flags = flagsStr, Description = description });
-        }
-        result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
-        return result;
-    }
-
-    private static List<ConCommandInfo> ParseCommandJson(string json)
-    {
-        var result = new List<ConCommandInfo>();
-        using var doc = JsonDocument.Parse(json);
-        foreach (var item in doc.RootElement.EnumerateArray())
-        {
-            var name = item.GetProperty("name").GetString() ?? "";
-            var description = "";
-            if (item.TryGetProperty("desc", out var desc)) description = desc.GetString() ?? "";
-
-            string flagsStr = "";
-            if (item.TryGetProperty("flags", out var fp))
-                flagsStr = fp.ValueKind == JsonValueKind.Number ? FormatFromRaw(fp.GetUInt64()) : (fp.GetString() ?? "");
-
-            result.Add(new ConCommandInfo { Name = name, Flags = flagsStr, Description = description });
-        }
-        result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
-        return result;
     }
 
     private static string FormatFromRaw(ulong flags)

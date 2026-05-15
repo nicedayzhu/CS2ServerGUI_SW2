@@ -5,6 +5,7 @@ using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Misc;
 using SwiftlyS2.Shared.NetMessages;
 using SwiftlyS2.Shared.Plugins;
+using SwiftlyS2.Shared.Memory;
 using CS2ServerGUI.Web;
 using CS2ServerGUI.Services;
 
@@ -70,28 +71,27 @@ public partial class CS2ServerGUIPlugin : BasePlugin
         try
         {
             // Incoming: Client → Server (like original Hook_FilterMessage)
-            _netHooks.Add(Core.NetMessage.HookClientMessageRaw((playerId, msgId, pMessage) =>
+            _netHooks.Add(Core.NetMessage.HookClientMessageRaw((playerId, msg) =>
             {
-                var name = Core.NetMessage.GetMessageNameById(msgId);
-                // clc_Move carries CSGOUserCmdPB in raw bytes — use special parser
-                if (msgId == CLC_MOVE_MSG_ID)
+                var name = msg.MessageName;
+                if (msg.MessageId == CLC_MOVE_MSG_ID)
                 {
-                    var data = Core.Memory.FormatMoveDetail(pMessage);
+                    var data = Core.Memory.FormatMoveDetail(msg.Accessor.Address);
                     LogIn(name, data, playerId);
                 }
                 else
                 {
-                    var data = Core.Memory.DebugProtobuf(pMessage);
+                    var data = msg.GetDebugString();
                     LogIn(name, data, playerId);
                 }
                 return HookResult.Continue;
             }));
 
             // Outgoing: Server → Client (like original Hook_SendNetMessage)
-            _netHooks.Add(Core.NetMessage.HookServerMessageRaw((pPlayerMask, msgId, pMessage) =>
+            _netHooks.Add(Core.NetMessage.HookServerMessageRaw((msg, pPlayerMask) =>
             {
-                var name = Core.NetMessage.GetMessageNameById(msgId);
-                var data = Core.Memory.DebugProtobuf(pMessage);
+                var name = msg.MessageName;
+                var data = msg.GetDebugString();
                 LogOut(name, data);
                 return HookResult.Continue;
             }));
